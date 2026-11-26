@@ -487,8 +487,8 @@ export function WorkbenchApp() {
           }
           onOpenMolecule={openMolecule}
           onOpenMoleculeForFix={openMoleculeForFix}
-          onRescaleRows={() =>
-            applyStateChange((current) => rescaleMoleculeRows(current, selectedMolecule.id))
+          onRescaleRows={(targetAmount) =>
+            applyStateChange((current) => rescaleMoleculeRows(current, selectedMolecule.id, targetAmount))
           }
           onRemoveScaling={() =>
             applyStateChange((current) => removeMoleculeScaling(current, selectedMolecule.id))

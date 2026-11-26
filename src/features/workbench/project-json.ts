@@ -178,9 +178,9 @@ function migrateRow(value: unknown): Partial<ReconstructionRow> {
       record.amountSource === "measured" || record.amountSource === "calculated" || record.amountSource === "estimated"
         ? record.amountSource
         : "",
-    unit: asString(record.unit || "kg"),
+    unit: asString(record.unit),
     totalScaledValue: asString(record.totalScaledValue),
-    scaledUnit: asString(record.scaledUnit || record.unit || "kg"),
+    scaledUnit: asString(record.scaledUnit),
     description: asString(record.description),
     reference: asString(record.reference),
     iupac: asString(record.iupac),

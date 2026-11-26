@@ -10,6 +10,7 @@ import {
   normalizeText,
   nowIso,
   sanitizeStringList,
+  scaleInventoryRows,
   touchProject,
 } from "@/features/workbench/state-utils";
 import {
@@ -19,8 +20,8 @@ import {
   PAS_WATER_DATASET_TERMS,
   type PasProfile,
 } from "@/features/workbench/pas-defaults";
-import { getEffectiveMainOutputBasis, hasOneKilogramMainOutput } from "@/features/workbench/selectors";
-import { convertMassToKg, convertVolumeToM3 } from "@/features/workbench/units";
+import { getEffectiveMainOutputBasis, getReferenceProductRow, hasOneKilogramMainOutput } from "@/features/workbench/selectors";
+import { areUnitsEquivalent, convertMassToKg, convertVolumeToM3 } from "@/features/workbench/units";
 import type {
   DocumentationRecord,
   EcoinventCheckRecord,
@@ -146,7 +147,7 @@ function formatScaledValue(value: number) {
     return "";
   }
 
-  return Number(value.toFixed(6)).toString();
+  return String(value);
 }
 
 function deriveTotalValue(values: Partial<ReconstructionRow>) {
@@ -167,6 +168,7 @@ function getScaledQuantity(
   molecule: MoleculeRecord,
   originalQuantity: string | number | null | undefined,
 ) {
+  if (!getEffectiveMainOutputBasis(molecule)?.scaled) return "";
   const referenceAmount = parseNumericValue(molecule.scaleReferenceAmount);
   const targetAmount = parseNumericValue(molecule.scaleTargetAmount);
   if (referenceAmount === null || referenceAmount <= 0 || targetAmount === null || targetAmount <= 0 || !molecule.scaleUnit.trim()) {
@@ -175,36 +177,6 @@ function getScaledQuantity(
   const factor = targetAmount / referenceAmount;
   const numeric = parseNumericValue(originalQuantity);
   return numeric === null ? "" : formatScaledValue(numeric * factor);
-}
-
-function rescaleRows(molecule: MoleculeRecord) {
-  const referenceAmount = parseNumericValue(molecule.scaleReferenceAmount);
-  const targetAmount = parseNumericValue(molecule.scaleTargetAmount);
-
-  if (
-    referenceAmount === null ||
-    referenceAmount <= 0 ||
-    targetAmount === null ||
-    targetAmount <= 0 ||
-    !molecule.scaleUnit.trim()
-  ) {
-    return molecule.rows;
-  }
-
-  const factor = targetAmount / referenceAmount;
-  return molecule.rows.map((row) => {
-    const numeric = parseNumericValue(row.totalValue);
-    if (numeric === null) {
-      return row;
-    }
-
-    return {
-      ...row,
-      totalScaledValue: formatScaledValue(numeric * factor),
-      scaledUnit: row.unit || molecule.scaleUnit,
-      updatedAt: nowIso(),
-    };
-  });
 }
 
 type PasRowDefinition = Partial<ReconstructionRow> & {
@@ -1640,25 +1612,8 @@ export function saveReconstructionRow(
         }
       : values;
     const originalQuantity = deriveTotalValue(effectiveValues);
-    const effectiveReferenceAmount = isReferenceProductRow
-      ? parseNumericValue(originalQuantity)
-      : parseNumericValue(molecule.scaleReferenceAmount);
-    const targetAmount = parseNumericValue(molecule.scaleTargetAmount);
-    const scalingConfigured =
-      effectiveReferenceAmount !== null &&
-      effectiveReferenceAmount > 0 &&
-      targetAmount !== null &&
-      targetAmount > 0 &&
-      molecule.scaleUnit.trim().length > 0;
-    const factor = scalingConfigured ? targetAmount / effectiveReferenceAmount : null;
-    const scaledQuantity =
-      !scalingConfigured
-        ? ""
-        : effectiveValues.totalScaledValue ??
-      (() => {
-        const numeric = parseNumericValue(originalQuantity);
-        return numeric === null || factor === null ? "" : formatScaledValue(numeric * factor);
-      })();
+    const rowUnit = effectiveValues.unit ?? existingRow?.unit ?? "";
+    const scaledQuantity = getScaledQuantity(molecule, originalQuantity);
     const hasExistingRow = Boolean(existingRow);
 
     if (!rowId || !hasExistingRow) {
@@ -1675,9 +1630,7 @@ export function saveReconstructionRow(
         id: rowId ?? effectiveValues.id,
         totalValue: originalQuantity,
         totalScaledValue: scaledQuantity,
-        scaledUnit: scalingConfigured
-          ? effectiveValues.scaledUnit ?? effectiveValues.unit ?? molecule.scaleUnit
-          : "",
+        scaledUnit: scaledQuantity ? rowUnit : "",
       });
       return {
         ...molecule,
@@ -1701,9 +1654,7 @@ export function saveReconstructionRow(
                 section,
                 totalValue: originalQuantity,
                 totalScaledValue: scaledQuantity,
-                scaledUnit: scalingConfigured
-                  ? effectiveValues.scaledUnit ?? effectiveValues.unit ?? row.scaledUnit
-                  : "",
+                scaledUnit: scaledQuantity ? rowUnit : "",
                 updatedAt: nowIso(),
               };
             })()
@@ -1715,15 +1666,19 @@ export function saveReconstructionRow(
       return nextMolecule;
     }
 
-    const scalingWasConfigured = Boolean(
-      molecule.scaleReferenceAmount.trim() && molecule.scaleTargetAmount.trim() && molecule.scaleUnit.trim(),
+    const mainOutput = getReferenceProductRow(nextMolecule);
+    const keepScale = Boolean(
+      mainOutput && getEffectiveMainOutputBasis(molecule)?.scaled &&
+      areUnitsEquivalent(mainOutput.unit, molecule.scaleUnit) &&
+      (parseNumericValue(mainOutput.totalValue) ?? 0) > 0,
     );
 
     return {
       ...nextMolecule,
-      scaleReferenceAmount: scalingWasConfigured ? originalQuantity || molecule.scaleReferenceAmount : "",
-      scaleTargetAmount: scalingWasConfigured ? molecule.scaleTargetAmount : "",
-      scaleUnit: scalingWasConfigured ? String(effectiveValues.unit || molecule.scaleUnit) : "",
+      scaleReferenceAmount: keepScale ? originalQuantity : "",
+      scaleTargetAmount: keepScale ? molecule.scaleTargetAmount : "",
+      scaleUnit: keepScale ? rowUnit : "",
+      rows: scaleInventoryRows(nextMolecule.rows, mainOutput, keepScale ? parseNumericValue(molecule.scaleTargetAmount) : null),
     };
   });
 
@@ -1802,11 +1757,23 @@ export function updateReconstructionRow(
   }));
 }
 
-export function rescaleMoleculeRows(state: WorkbenchState, moleculeId: string): WorkbenchState {
-  return updateOneMolecule(state, moleculeId, (molecule) => ({
-    ...molecule,
-    rows: rescaleRows(molecule),
-  }));
+export function rescaleMoleculeRows(state: WorkbenchState, moleculeId: string, targetAmount: string): WorkbenchState {
+  return updateOneMolecule(state, moleculeId, (molecule) => {
+    const mainOutput = getReferenceProductRow(molecule);
+    const recorded = parseNumericValue(mainOutput?.totalValue);
+    const target = parseNumericValue(targetAmount);
+    if (!mainOutput?.unit.trim() || recorded === null || recorded <= 0 || target === null || target <= 0 ||
+        !Number.isFinite(target / recorded) || target / recorded === 0) {
+      return molecule;
+    }
+    return {
+      ...molecule,
+      scaleReferenceAmount: mainOutput.totalValue,
+      scaleTargetAmount: String(target),
+      scaleUnit: mainOutput.unit,
+      rows: scaleInventoryRows(molecule.rows, mainOutput, target),
+    };
+  });
 }
 
 export function removeMoleculeScaling(state: WorkbenchState, moleculeId: string): WorkbenchState {

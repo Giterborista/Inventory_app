@@ -62,7 +62,7 @@ type ObjectInventoryProps = {
   ) => string;
   onImportActivityFromFile: (file: File, rowId: string, values: Partial<ReconstructionRow> & { section: ReconstructionSection }) => Promise<void>;
   onApplyPasDefaults: (profile: PasProfile) => void;
-  onRescaleRows: () => void;
+  onRescaleRows: (targetAmount: string) => void;
   onRemoveScaling: () => void;
   onSetMainOutput: (rowId: string) => void;
   autoOpenRowEditor?: ReconstructionSection | null;
@@ -327,7 +327,6 @@ export function ObjectInventory({
                 onRemoveScaling={onRemoveScaling}
                 onSetMainOutput={onSetMainOutput}
                 onSaveRow={onSaveRow}
-                onUpdateScaleField={(field, value) => onUpdateMoleculeField(field, value)}
                 project={project}
                 fixRequest={fixRequest}
                 onFixRequestHandled={() => setFixRequest(null)}

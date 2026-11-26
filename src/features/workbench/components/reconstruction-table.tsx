@@ -8,7 +8,7 @@ import { PasDefaultsDialog } from "@/features/workbench/components/pas-defaults-
 import { RowEditorDialog } from "@/features/workbench/components/row-editor-dialog";
 import { resolutionLabels } from "@/features/workbench/display";
 import { PAS_REFERENCE_LABEL, type PasProfile } from "@/features/workbench/pas-defaults";
-import { getEffectiveMainOutputBasis, getLinkedMolecule, getRowInventoryReviewIssues, hasOneKilogramMainOutput, isReferenceProductRow } from "@/features/workbench/selectors";
+import { getEffectiveMainOutputBasis, getLinkedMolecule, getReferenceProductRow, getRowInventoryReviewIssues, hasOneKilogramMainOutput, isReferenceProductRow } from "@/features/workbench/selectors";
 import type {
   MoleculeDraft,
   MoleculeRecord,
@@ -42,10 +42,9 @@ type ReconstructionTableProps = {
   onImportActivityFromFile: (file: File, rowId: string, values: Partial<ReconstructionRow> & { section: ReconstructionSection }) => Promise<void>;
   onApplyPasDefaults: (profile: PasProfile) => void;
   onSaveRow: (section: ReconstructionSection, values: Partial<ReconstructionRow>, rowId?: string) => void;
-  onRescale: () => void;
+  onRescale: (targetAmount: string) => void;
   onRemoveScaling: () => void;
   onSetMainOutput: (rowId: string) => void;
-  onUpdateScaleField: (field: "scaleReferenceAmount" | "scaleTargetAmount" | "scaleUnit", value: string) => void;
   autoOpenSection?: ReconstructionSection | null;
   onAutoOpenHandled?: () => void;
   fixRequest?: InventoryFixRequest | null;
@@ -86,7 +85,7 @@ function parseNumeric(value: string | number | null | undefined) {
 }
 
 function formatScaled(value: number) {
-  return Number(value.toFixed(6)).toString();
+  return Number.isFinite(value) ? String(value) : "";
 }
 
 function buildInlineDraft(row?: ReconstructionRow | null): InlineRowDraft {
@@ -520,7 +519,6 @@ export function ReconstructionTable({
   onRescale,
   onRemoveScaling,
   onSetMainOutput,
-  onUpdateScaleField,
   autoOpenSection,
   onAutoOpenHandled,
   fixRequest,
@@ -536,6 +534,7 @@ export function ReconstructionTable({
   });
   const [helpOpen, setHelpOpen] = useState(false);
   const [scaleOpen, setScaleOpen] = useState(false);
+  const [scaleTargetDraft, setScaleTargetDraft] = useState("");
   const [pasDefaultsOpen, setPasDefaultsOpen] = useState(false);
 
   const inputRows = useMemo(
@@ -547,15 +546,13 @@ export function ReconstructionTable({
     [molecule.rows],
   );
   const activeRows = activeSection === "INPUT" ? inputRows : outputRows;
-  const referenceAmount = parseNumeric(molecule.scaleReferenceAmount);
-  const targetAmount = parseNumeric(molecule.scaleTargetAmount);
-  const scaleValid = Boolean(referenceAmount && referenceAmount > 0 && targetAmount && targetAmount > 0 && molecule.scaleUnit.trim());
-  const scalingApplied = Boolean(scaleValid && molecule.rows.some((row) => row.totalScaledValue.trim().length > 0));
-  const scaledColumnVisible = Boolean(
-    scaleValid &&
-    referenceAmount !== targetAmount &&
-    molecule.rows.some((row) => row.totalScaledValue.trim().length > 0),
-  );
+  const mainOutput = getReferenceProductRow(molecule);
+  const referenceAmount = parseNumeric(mainOutput?.totalValue);
+  const targetAmount = parseNumeric(scaleTargetDraft);
+  const scaleValid = Boolean(referenceAmount && referenceAmount > 0 && targetAmount && targetAmount > 0 &&
+    mainOutput?.unit.trim() && Number.isFinite(targetAmount / referenceAmount) && targetAmount / referenceAmount > 0);
+  const scalingApplied = Boolean(mainOutput?.totalScaledValue && molecule.scaleTargetAmount);
+  const scaledColumnVisible = scalingApplied && referenceAmount !== parseNumeric(molecule.scaleTargetAmount);
   const effectiveMainOutput = getEffectiveMainOutputBasis(molecule);
   const pasDefaultsAllowed = hasOneKilogramMainOutput(molecule);
   const pasRowsPresent = molecule.rows.some((row) => row.reference === PAS_REFERENCE_LABEL);
@@ -691,12 +688,7 @@ export function ReconstructionTable({
             <button
               className="rounded-sm border border-mist px-3 py-1.5 text-xs font-semibold text-slate transition hover:bg-lab hover:text-ink"
               onClick={() => {
-                if (!scaleOpen && !molecule.scaleReferenceAmount && !molecule.scaleTargetAmount && !molecule.scaleUnit) {
-                  const referenceOutput = outputRows[0];
-                  onUpdateScaleField("scaleReferenceAmount", referenceOutput?.totalValue || "1");
-                  onUpdateScaleField("scaleTargetAmount", "1");
-                  onUpdateScaleField("scaleUnit", referenceOutput?.unit || "kg");
-                }
+                if (!scaleOpen) setScaleTargetDraft(molecule.scaleTargetAmount || "1");
                 setScaleOpen((current) => !current);
               }}
               type="button"
@@ -706,10 +698,10 @@ export function ReconstructionTable({
           </div>
           {scaleOpen ? (
             <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-mist/40 pt-3">
-              <label className="block w-28"><span className="text-xs text-slate">Recorded</span><input aria-invalid={referenceAmount === null || referenceAmount <= 0} className="mt-1 h-9 w-full rounded-sm border border-mist bg-white px-3 text-sm text-ink outline-none focus:border-slate" inputMode="decimal" onChange={(event) => onUpdateScaleField("scaleReferenceAmount", event.target.value)} value={molecule.scaleReferenceAmount} /></label>
-              <label className="block w-28"><span className="text-xs text-slate">Target</span><input aria-invalid={targetAmount === null || targetAmount <= 0} className="mt-1 h-9 w-full rounded-sm border border-mist bg-white px-3 text-sm text-ink outline-none focus:border-slate" inputMode="decimal" onChange={(event) => onUpdateScaleField("scaleTargetAmount", event.target.value)} value={molecule.scaleTargetAmount} /></label>
-              <label className="block w-24"><span className="text-xs text-slate">Unit</span><input className="mt-1 h-9 w-full rounded-sm border border-mist bg-white px-3 text-sm text-ink outline-none focus:border-slate" onChange={(event) => onUpdateScaleField("scaleUnit", event.target.value)} value={molecule.scaleUnit} /></label>
-              <button className="h-9 rounded-sm border border-mist px-3 text-xs font-semibold text-ink transition hover:bg-lab disabled:cursor-not-allowed disabled:opacity-40" disabled={!scaleValid} onClick={onRescale} type="button">Apply scaling</button>
+              <label className="block w-28"><span className="text-xs text-slate">Recorded</span><input className="mt-1 h-9 w-full rounded-sm border border-mist bg-lab px-3 text-sm text-ink" readOnly value={mainOutput?.totalValue ?? ""} /></label>
+              <label className="block w-28"><span className="text-xs text-slate">Target</span><input aria-invalid={targetAmount === null || targetAmount <= 0} className="mt-1 h-9 w-full rounded-sm border border-mist bg-white px-3 text-sm text-ink outline-none focus:border-slate" inputMode="decimal" onChange={(event) => setScaleTargetDraft(event.target.value)} value={scaleTargetDraft} /></label>
+              <label className="block w-24"><span className="text-xs text-slate">Unit</span><input className="mt-1 h-9 w-full rounded-sm border border-mist bg-lab px-3 text-sm text-ink" readOnly value={mainOutput?.unit ?? ""} /></label>
+              <button className="h-9 rounded-sm border border-mist px-3 text-xs font-semibold text-ink transition hover:bg-lab disabled:cursor-not-allowed disabled:opacity-40" disabled={!scaleValid} onClick={() => onRescale(scaleTargetDraft)} type="button">Apply scaling</button>
               <button
                 className="h-9 rounded-sm border border-alert/45 bg-alert/10 px-3 text-xs font-semibold text-alert transition hover:border-alert/65 hover:bg-alert/15 disabled:cursor-not-allowed disabled:opacity-40"
                 disabled={!molecule.scaleReferenceAmount && !molecule.scaleTargetAmount && !molecule.scaleUnit && !molecule.rows.some((row) => row.totalScaledValue || row.scaledUnit)}
@@ -721,7 +713,7 @@ export function ReconstructionTable({
               >
                 Remove scaling
               </button>
-              {!scaleValid ? <span className="pb-2 text-xs text-alert">Enter positive amounts and a unit.</span> : null}
+              {!scaleValid ? <span className="pb-2 text-xs text-alert">Scaling requires a main output with a positive amount and unit, and a positive target.</span> : null}
             </div>
           ) : null}
 

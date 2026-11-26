@@ -26,6 +26,7 @@ import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
@@ -274,15 +275,8 @@ def ref(type_name: str, object_id: str, name: str) -> dict[str, str]:
     return {"@type": type_name, "@id": object_id, "name": name}
 
 
-def row_amount(row: dict[str, Any]) -> float | None:
-    scaled_amount = parse_amount(row.get("totalScaledValue"))
-    if scaled_amount is not None:
-        return scaled_amount
-    return parse_amount(row.get("totalValue"))
-
-
 def row_unit(row: dict[str, Any]) -> str:
-    return str(row.get("scaledUnit") or row.get("unit") or "").strip()
+    return str(row.get("unit") or "").strip()
 
 
 def output_rows(molecule: dict[str, Any]) -> list[dict[str, Any]]:
@@ -327,142 +321,81 @@ def reference_output(molecule: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def source_row_amount(row: dict[str, Any], molecule: dict[str, Any], reference: dict[str, Any]) -> float | None:
-    scaled = parse_amount(row.get("totalScaledValue"))
+def activity_basis(molecule: dict[str, Any], output: dict[str, Any]) -> tuple[float, float, bool]:
+    label = molecule.get("name") or molecule["id"]
+    recorded = parse_amount(output.get("totalValue"))
+    unit = row_unit(output)
+    if recorded is None or recorded <= 0 or not unit:
+        raise ValueError(f"{label}: the main output needs a positive recorded amount and a unit.")
+
+    scale_fields = ("scaleReferenceAmount", "scaleTargetAmount")
+    cached_target = parse_amount(output.get("totalScaledValue"))
+    if not any(str(molecule.get(field) or "").strip() for field in scale_fields):
+        if cached_target is not None and cached_target != recorded:
+            raise ValueError(f"{label}: found scaled values without an applied target. Reapply or remove scaling.")
+        return recorded, 1.0, False
+
+    target = parse_amount(molecule.get("scaleTargetAmount"))
+    if (
+        target is None or target <= 0
+        or parse_amount(molecule.get("scaleReferenceAmount")) != recorded
+        or norm_unit(molecule.get("scaleUnit")) != norm_unit(unit)
+        or (target != recorded and cached_target is None)
+    ):
+        raise ValueError(f"{label}: the saved scale does not match the recorded main output. Reapply or remove scaling.")
+    factor = target / recorded
+    if not math.isfinite(factor) or factor == 0:
+        raise ValueError(f"{label}: the scaling factor is outside the supported numeric range.")
+    return target, factor, True
+
+
+def source_row_amount(row: dict[str, Any], factor: float) -> float | None:
     raw = parse_amount(row.get("totalValue"))
-    reference_scaled = parse_amount(reference.get("totalScaledValue"))
-    reference_raw = parse_amount(reference.get("totalValue"))
     if raw is None:
-        return scaled
-    if reference_raw is None or reference_scaled is None or reference_raw == 0:
-        return scaled if scaled is not None else raw
-    expected = raw * reference_scaled / reference_raw
-    if scaled is None:
-        return expected
-    if not close_amount(reference_scaled / reference_raw, 1.0) and close_amount(scaled, raw):
-        return expected
-    return scaled
+        return None
+    scaled = raw * factor
+    return scaled if math.isfinite(scaled) and (raw == 0 or scaled != 0) else None
 
 
 def prepare_project_document(project_document: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     prepared = copy.deepcopy(project_document)
     corrections: list[dict[str, Any]] = []
     molecules = prepared.get("project", {}).get("molecules", [])
-    foreground_names: dict[str, set[str]] = {}
-    for molecule in molecules:
-        for candidate_name in (molecule.get("name"), molecule.get("referenceProductName")):
-            normalized = norm_text(candidate_name)
-            if normalized:
-                foreground_names.setdefault(normalized, set()).add(str(molecule.get("id")))
-
-    for molecule in molecules:
-        for row in molecule.get("rows", []):
-            if (
-                row.get("section") != "INPUT"
-                or row.get("openLcaFlowType") == "ELEMENTARY_FLOW"
-                or row.get("linkedMoleculeId")
-                or row.get("ecoinventName")
-                or row.get("needsReview") is True
-            ):
-                continue
-            candidates = set(foreground_names.get(norm_text(row.get("name")), set()))
-            candidates.discard(str(molecule.get("id")))
-            if len(candidates) == 1:
-                linked_id = next(iter(candidates))
-                row["linkedMoleculeId"] = linked_id
-                corrections.append(
-                    {
-                        "molecule": molecule.get("name"),
-                        "row": row.get("name"),
-                        "type": "linked-exact-foreground-name",
-                        "linkedMoleculeId": linked_id,
-                    }
-                )
-
     for molecule in molecules:
         rows = molecule.setdefault("rows", [])
         outputs = output_rows(molecule)
-        if not outputs:
-            synthetic = {
-                "id": f"row-{stable_uuid('synthetic-reference-output', str(molecule.get('id')))}",
-                "name": molecule.get("referenceProductName") or molecule.get("name"),
-                "section": "OUTPUT",
-                "order": 1,
-                "totalValue": molecule.get("scaleReferenceAmount") or molecule.get("scaleTargetAmount") or "1",
-                "totalScaledValue": molecule.get("scaleTargetAmount") or molecule.get("scaleReferenceAmount") or "1",
-                "unit": molecule.get("scaleUnit") or "item",
-                "scaledUnit": molecule.get("scaleUnit") or "item",
-                "isReferenceOutput": True,
-                "openLcaSynthetic": True,
-            }
-            rows.append(synthetic)
-            outputs = [synthetic]
-            corrections.append({"molecule": molecule.get("name"), "type": "synthetic-reference-output"})
-
         selected = reference_output(molecule)
         if selected is None:
             raise ValueError(
-                f"Activity {molecule.get('name') or molecule.get('id')} has multiple outputs but no unambiguous main output. "
-                "Set mainOutputRowId and mark exactly one OUTPUT row with outputRole='main'."
+                f"Activity {molecule.get('name') or molecule.get('id')} has no unambiguous main output. "
+                "Select its main product output before exporting."
             )
 
         molecule["mainOutputRowId"] = selected.get("id")
         molecule["referenceProductName"] = selected.get("name") or molecule.get("referenceProductName") or molecule.get("name")
-
-        if row_amount(selected) is None:
-            unnamed_positive = [
-                row for row in outputs
-                if row is not selected and not norm_text(row.get("name")) and (row_amount(row) or 0) > 0
-            ]
-            if len(unnamed_positive) == 1:
-                donor = unnamed_positive[0]
-                for field in ("totalValue", "totalScaledValue", "unit", "scaledUnit"):
-                    if donor.get(field) not in (None, ""):
-                        selected[field] = donor[field]
-                rows.remove(donor)
-                outputs.remove(donor)
-                corrections.append({"molecule": molecule.get("name"), "type": "merged-unnamed-reference-output"})
-            else:
-                selected["totalValue"] = molecule.get("scaleReferenceAmount") or molecule.get("scaleTargetAmount") or "1"
-                selected["totalScaledValue"] = molecule.get("scaleTargetAmount") or molecule.get("scaleReferenceAmount") or "1"
-                corrections.append({"molecule": molecule.get("name"), "type": "filled-reference-output-amount"})
+        target, factor, applied = activity_basis(molecule, selected)
 
         for row in outputs:
             row["isReferenceOutput"] = row is selected
             row["outputRole"] = "main" if row is selected else "other"
 
-        reference_raw = parse_amount(selected.get("totalValue"))
-        reference_scaled = parse_amount(selected.get("totalScaledValue"))
-        if reference_raw is None and reference_scaled is not None:
-            selected["totalValue"] = selected["totalScaledValue"]
-            reference_raw = reference_scaled
-        if reference_scaled is None and reference_raw is not None:
-            selected["totalScaledValue"] = selected["totalValue"]
-            reference_scaled = reference_raw
-        if reference_raw is not None:
-            molecule["scaleReferenceAmount"] = str(selected["totalValue"])
-        if reference_scaled is not None:
-            molecule["scaleTargetAmount"] = str(selected["totalScaledValue"])
-        molecule["scaleUnit"] = row_unit(selected) or molecule.get("scaleUnit") or "item"
-
-        if reference_raw is None or reference_scaled is None or reference_raw == 0:
-            continue
-        factor = reference_scaled / reference_raw
         for row in rows:
-            raw = parse_amount(row.get("totalValue"))
-            scaled = parse_amount(row.get("totalScaledValue"))
-            if raw is None:
-                continue
-            expected = raw * factor
-            if scaled is None or (not close_amount(factor, 1.0) and close_amount(scaled, raw)):
-                row["totalScaledValue"] = format(expected, ".12g")
+            amount = target if row is selected else source_row_amount(row, factor)
+            scaled_value = str(amount) if applied and amount is not None else ""
+            scaled_unit = row_unit(row) if scaled_value else ""
+            if (
+                parse_amount(row.get("totalScaledValue")) != parse_amount(scaled_value)
+                or str(row.get("scaledUnit") or "") != scaled_unit
+            ):
                 corrections.append(
                     {
                         "molecule": molecule.get("name"),
                         "row": row.get("name"),
-                        "type": "recalculated-scaled-amount",
+                        "type": "rebuilt-derived-scaling",
                     }
                 )
+            row["totalScaledValue"] = scaled_value
+            row["scaledUnit"] = scaled_unit
 
     prepared["openLcaPreparation"] = {
         "version": 1,
@@ -497,7 +430,10 @@ def convert_amount(amount: float, source_unit: str, target_unit: str) -> float:
     target_model = UNIT_TO_BASE.get(target)
     if source_model is None or target_model is None or source_model[0] != target_model[0]:
         raise ValueError(f"cannot convert {source_unit or '(missing unit)'} to {target_unit or '(missing unit)'}")
-    return amount * source_model[1] / target_model[1]
+    converted = amount * (source_model[1] / target_model[1])
+    if not math.isfinite(converted) or (amount != 0 and converted == 0):
+        raise ValueError(f"conversion from {source_unit} to {target_unit} is outside the supported numeric range")
+    return converted
 
 
 def load_project(path: Path) -> dict[str, Any]:
@@ -1043,6 +979,23 @@ def exchange_description(row: dict[str, Any], extra: str = "") -> str:
     return "\n\n".join(str(part).strip() for part in parts if str(part or "").strip())
 
 
+def documented_range(row: dict[str, Any], factor: float, label: str) -> str:
+    if row.get("uncertaintyEnabled") is not True:
+        return ""
+    lower = parse_amount(row.get("minimumValue"))
+    upper = parse_amount(row.get("maximumValue"))
+    nominal = parse_amount(row.get("totalValue"))
+    if lower is None or upper is None or nominal is None or not lower <= nominal <= upper:
+        raise ValueError(f"{label}: uncertainty needs numeric bounds that contain the recorded amount.")
+    if not all(math.isfinite(value * factor) for value in (lower, upper)):
+        raise ValueError(f"{label}: the scaled uncertainty bounds are outside the supported numeric range.")
+    unit = row_unit(row)
+    result = f"Recorded range: {lower!r} to {upper!r} {unit}."
+    if factor != 1:
+        result += f" Scaled range in recorded units: {lower * factor!r} to {upper * factor!r} {unit}."
+    return result + " Documentation only; no probability distribution specified."
+
+
 def build_package(
     project_document: dict[str, Any],
     ecoinvent_index: dict[tuple[str, str, str, str], EcoinventDataset],
@@ -1056,7 +1009,22 @@ def build_package(
         catalog = json.loads(ELEMENTARY_FLOW_CATALOG.read_text(encoding="utf-8"))
         elementary_flows = {entry["id"]: entry for entry in catalog["flows"]}
     molecules_by_id = {molecule["id"]: molecule for molecule in molecules}
+    if len(molecules_by_id) != len(molecules):
+        raise ValueError("Project contains duplicate activity IDs.")
+    dependencies = {
+        molecule["id"]: [
+            row["linkedMoleculeId"] for row in molecule.get("rows", [])
+            if row.get("section") == "INPUT" and row.get("linkedMoleculeId")
+        ]
+        for molecule in molecules
+    }
+    try:
+        tuple(TopologicalSorter(dependencies).static_order())
+    except CycleError as exc:
+        names = " -> ".join(molecules_by_id[key].get("name") or key for key in exc.args[1])
+        raise ValueError(f"Foreground activity links form a cycle: {names}.") from exc
     process_ids = {molecule["id"]: stable_uuid("proxy-process", molecule["id"]) for molecule in molecules}
+    reference_outputs = {}
 
     diagnostics: dict[str, Any] = {
         "projectName": project.get("name"),
@@ -1103,41 +1071,24 @@ def build_package(
     # Build foreground flows first.
     for molecule in molecules:
         output = reference_output(molecule)
-        if not output:
-            diagnostics["warnings"].append(f"Molecule {molecule.get('name')} has no OUTPUT row; a synthetic reference output is used.")
-            output = {
-                "id": f"{molecule['id']}:synthetic-output",
-                "name": molecule.get("referenceProductName") or molecule.get("name"),
-                "unit": molecule.get("scaleUnit") or "item",
-                "scaledUnit": molecule.get("scaleUnit") or "item",
-                "totalValue": molecule.get("scaleReferenceAmount") or 1,
-                "totalScaledValue": molecule.get("scaleReferenceAmount") or 1,
-            }
+        if output is None:
+            raise ValueError(f"{molecule.get('name') or molecule['id']}: select an unambiguous main product output.")
+        reference_outputs[molecule["id"]] = output
         flow = build_proxy_flow(molecule, output)
         flows[flow["@id"]] = flow
         proxy_flow_ids[molecule["id"]] = flow["@id"]
-        register_unit_model(unit_model(row_unit(output) or molecule.get("scaleUnit") or "item"))
+        register_unit_model(unit_model(row_unit(output)))
 
     # Build foreground processes and exchanges.
     for molecule in molecules:
         process_id = process_ids[molecule["id"]]
         exchanges: list[dict[str, Any]] = []
         internal_id = 0
-        output = reference_output(molecule)
+        output = reference_outputs[molecule["id"]]
 
         # Quantitative reference output.
-        output_amount = row_amount(output or {}) if output else None
-        if output_amount is None:
-            output_amount = parse_amount(molecule.get("scaleReferenceAmount")) or 1.0
-            diagnostics["warnings"].append(
-                f"Molecule {molecule.get('name')} reference output has no numeric amount; using {output_amount}."
-            )
-        if output_amount <= 0:
-            diagnostics["counts"]["invalidReferenceOutputs"] += 1
-            diagnostics["invalidReferenceOutputs"].append(
-                {"molecule": molecule.get("name"), "row": (output or {}).get("name"), "amount": output_amount}
-            )
-        output_unit = row_unit(output or {}) or molecule.get("scaleUnit") or "item"
+        output_amount, factor, _ = activity_basis(molecule, output)
+        output_unit = row_unit(output)
         output_model = unit_model(output_unit)
         register_unit_model(output_model)
         internal_id += 1
@@ -1151,7 +1102,7 @@ def build_package(
             "flow": ref("Flow", proxy_flow_ids[molecule["id"]], (output or {}).get("name") or molecule.get("referenceProductName") or molecule.get("name")),
             "unit": ref("Unit", output_model.unit_id, output_model.unit_name),
             "flowProperty": ref("FlowProperty", output_model.flow_property_id, output_model.flow_property_name),
-            "description": exchange_description(output or {}, "Quantitative reference generated from Proxy app output row."),
+            "description": exchange_description(output, documented_range(output, factor, f"{molecule.get('name')} / {output.get('name')}")),
         }
         exchanges.append(output_exchange)
 
@@ -1162,7 +1113,8 @@ def build_package(
         ]
         for row in sorted(exchange_rows, key=lambda item: (item.get("section") != "INPUT", item.get("order") or 0)):
             is_secondary_output = row.get("section") == "OUTPUT"
-            amount = source_row_amount(row, molecule, output or {})
+            label = f"{molecule.get('name')} / {row.get('name')}"
+            amount = source_row_amount(row, factor)
             if amount is None:
                 diagnostics["counts"]["skippedRows"] += 1
                 diagnostics["skippedRows"].append(
@@ -1170,8 +1122,8 @@ def build_package(
                         "molecule": molecule.get("name"),
                         "row": row.get("name"),
                         "rowId": row.get("id"),
-                        "reason": "No numeric totalScaledValue or totalValue",
-                        "rawAmount": row.get("totalScaledValue") or row.get("totalValue"),
+                        "reason": "Missing or invalid recorded amount, or scaled amount is outside the supported numeric range",
+                        "rawAmount": row.get("totalValue"),
                     }
                 )
                 continue
@@ -1181,6 +1133,9 @@ def build_package(
             exchange_flow_ref: dict[str, str]
             provider_ref: dict[str, str] | None = None
             input_unit = row_unit(row)
+            if not input_unit:
+                raise ValueError(f"{label}: the recorded unit is missing.")
+            uncertainty_note = documented_range(row, factor, label)
             model = unit_model(input_unit)
             unit_ref = ref("Unit", model.unit_id, model.unit_name)
             flow_property_ref = ref("FlowProperty", model.flow_property_id, model.flow_property_name)
@@ -1210,13 +1165,10 @@ def build_package(
             if row.get("openLcaFlowType") == "ELEMENTARY_FLOW":
                 flow_id = str(row.get("openLcaElementaryFlowUuid") or "").strip().lower()
                 selected = elementary_flows.get(flow_id)
-                label = f"{molecule.get('name')} / {row.get('name')}"
                 if not selected:
                     raise ValueError(f"{label}: elementary flow UUID '{flow_id}' is not in the ecoinvent 3.12 catalog.")
                 if selected["section"] != row.get("section") or linked_id:
                     raise ValueError(f"{label}: elementary flow direction or activity link conflicts with its catalog entry.")
-                if not input_unit:
-                    raise ValueError(f"{label}: elementary flow unit is missing.")
                 try:
                     amount = convert_amount(amount, input_unit, selected["unit"])
                 except ValueError as exc:
@@ -1228,13 +1180,15 @@ def build_package(
                 extra_description = f"Elementary flow: {selected['name']} ({selected['context']})."
                 counts = diagnostics["counts"]
                 counts["matchedElementaryFlows"] = counts.get("matchedElementaryFlows", 0) + 1
-            elif linked_id and linked_id in molecules_by_id:
+            elif linked_id:
+                if linked_id not in molecules_by_id:
+                    raise ValueError(f"{label}: the linked activity '{linked_id}' is missing.")
                 child = molecules_by_id[linked_id]
                 exchange_flow_ref = ref("Flow", proxy_flow_ids[linked_id], child.get("referenceProductName") or child.get("name"))
                 if not is_secondary_output:
                     provider_ref = ref("Process", process_ids[linked_id], child.get("name") or linked_id)
-                child_output = reference_output(child)
-                target_unit = row_unit(child_output or row) or input_unit
+                child_output = reference_outputs[linked_id]
+                target_unit = row_unit(child_output)
                 convert_exchange_amount(target_unit)
                 model = unit_model(target_unit)
                 unit_ref = ref("Unit", model.unit_id, model.unit_name)
@@ -1295,8 +1249,6 @@ def build_package(
                     direction_is_valid = provider.quantitative_reference_is_input is is_secondary_output
                     if direction_is_valid or (not is_secondary_output and provider.quantitative_reference_is_input is None):
                         provider_ref = ref("Process", provider.provider_uuid, provider.provider_name)
-                    elif is_secondary_output and provider.quantitative_reference_is_input is False:
-                        provider_ref = None
                     else:
                         diagnostics["counts"]["providerDirectionErrors"] += 1
                         diagnostics["providerDirectionErrors"].append(
@@ -1351,50 +1303,28 @@ def build_package(
                         }
                     )
                 else:
-                    unresolved_flow_id = stable_uuid("unresolved-flow", molecule["id"], row["id"])
-                    exchange_flow_ref = ref("Flow", unresolved_flow_id, row.get("name") or "Unresolved input")
-                    flows[unresolved_flow_id] = {
-                        "@type": "Flow",
-                        "@id": unresolved_flow_id,
-                        "name": row.get("name") or "Unresolved input",
-                        "description": exchange_description(row, "Unmatched ecoinvent-present row; generated as a local foreground flow."),
-                        "flowType": "PRODUCT_FLOW",
-                        "flowProperties": [flow_property_factor(model)],
-                        "otherProperties": {"proxyAppRowId": row.get("id"), "unresolvedEcoinventName": row.get("ecoinventName")},
-                    }
-                    if not is_secondary_output:
-                        diagnostics["counts"]["unresolvedRows"] += 1
-                        diagnostics["unresolvedRows"].append(
-                            {
-                                "molecule": molecule.get("name"),
-                                "row": row.get("name"),
-                                "rowId": row.get("id"),
-                                "reason": "No ecoinvent UUID match",
-                                "ecoinventName": row.get("ecoinventName"),
-                            }
-                        )
-            else:
-                unresolved_flow_id = stable_uuid("unresolved-flow", molecule["id"], row["id"])
-                exchange_flow_ref = ref("Flow", unresolved_flow_id, row.get("name") or "Unresolved input")
-                flows[unresolved_flow_id] = {
-                    "@type": "Flow",
-                    "@id": unresolved_flow_id,
-                    "name": row.get("name") or "Unresolved input",
-                    "description": exchange_description(row, "No linked proxy provider or ecoinvent match; generated as a local foreground flow."),
-                    "flowType": "PRODUCT_FLOW",
-                    "flowProperties": [flow_property_factor(model)],
-                    "otherProperties": {"proxyAppRowId": row.get("id")},
-                }
-                if not is_secondary_output:
                     diagnostics["counts"]["unresolvedRows"] += 1
                     diagnostics["unresolvedRows"].append(
                         {
                             "molecule": molecule.get("name"),
                             "row": row.get("name"),
                             "rowId": row.get("id"),
-                            "reason": "No linked proxy provider or ecoinvent mapping",
+                            "reason": "No ecoinvent UUID match",
+                            "ecoinventName": row.get("ecoinventName"),
                         }
                     )
+                    continue
+            else:
+                diagnostics["counts"]["unresolvedRows"] += 1
+                diagnostics["unresolvedRows"].append(
+                    {
+                        "molecule": molecule.get("name"),
+                        "row": row.get("name"),
+                        "rowId": row.get("id"),
+                        "reason": "Select an elementary flow, ecoinvent dataset, or linked activity",
+                    }
+                )
+                continue
 
             if register_generated_unit:
                 register_unit_model(model)
@@ -1406,7 +1336,7 @@ def build_package(
                 "isInput": not is_secondary_output,
                 "isQuantitativeReference": False,
                 "flow": exchange_flow_ref,
-                "description": exchange_description(row, extra_description),
+                "description": exchange_description(row, "\n\n".join(filter(None, [extra_description, uncertainty_note]))),
             }
             if unit_ref is not None:
                 exchange["unit"] = unit_ref
@@ -1551,7 +1481,7 @@ def zip_directory(source_dir: Path, target_zip: Path) -> None:
                 archive.write(path, path.relative_to(source_dir).as_posix())
 
 
-def conversion_errors(diagnostics: dict[str, Any], provider_index: ProviderIndex, package: dict[str, dict[str, Any]]) -> list[str]:
+def conversion_errors(diagnostics: dict[str, Any], package: dict[str, dict[str, Any]]) -> list[str]:
     counts = diagnostics["counts"]
     errors: list[str] = []
 
@@ -1559,14 +1489,12 @@ def conversion_errors(diagnostics: dict[str, Any], provider_index: ProviderIndex
         errors.append("Project contains no molecules/processes.")
     if not package["processes"]:
         errors.append("Generated package contains no foreground processes.")
-    if not provider_index["by_flow_uuid"] and not provider_index["by_match_key"]:
-        errors.append("Provider matcher table is empty; ecoinvent provider UUIDs cannot be resolved.")
     if counts["skippedRows"]:
-        errors.append(f"{counts['skippedRows']} exchange row(s) were skipped because their amounts are not numeric.")
+        errors.append(f"{counts['skippedRows']} exchange row(s) contain an invalid amount.")
         for row in diagnostics["skippedRows"]:
             errors.append(f"Skipped row: {row['molecule']} / {row['row']} ({row['reason']}: {row.get('rawAmount', '')}).")
     if counts["unresolvedRows"]:
-        errors.append(f"{counts['unresolvedRows']} exchange row(s) could not be matched to foreground or ecoinvent providers.")
+        errors.append(f"{counts['unresolvedRows']} exchange row(s) have no valid flow connection.")
         for row in diagnostics["unresolvedRows"]:
             errors.append(f"Unresolved row: {row['molecule']} / {row['row']} ({row['reason']}).")
     if counts["unitConversionErrors"]:
@@ -1667,9 +1595,15 @@ def main() -> None:
     try:
         source_project_document = load_project(project_json)
         project_document, preparation_corrections = prepare_project_document(source_project_document)
-        ecoinvent_index = load_ecoinvent_index(ecoinvent_xlsx)
-        provider_index = load_provider_index(provider_index_path)
-        reference_metadata = load_reference_metadata(reference_metadata_path)
+        uses_background = any(
+            row.get("ecoinventStatus") == "present" and row.get("ecoinventName")
+            and not row.get("linkedMoleculeId") and row.get("openLcaFlowType") != "ELEMENTARY_FLOW"
+            for molecule in project_document["project"].get("molecules", [])
+            for row in molecule.get("rows", []) if not row.get("isReferenceOutput")
+        )
+        ecoinvent_index = load_ecoinvent_index(ecoinvent_xlsx) if uses_background else {}
+        provider_index = load_provider_index(provider_index_path) if uses_background else empty_provider_index()
+        reference_metadata = load_reference_metadata(reference_metadata_path) if uses_background else None
     except Exception as exc:
         print_errors([str(exc)])
         raise SystemExit(1) from exc
@@ -1679,6 +1613,11 @@ def main() -> None:
     except (OSError, ValueError) as exc:
         print_errors([str(exc)])
         raise SystemExit(1) from exc
+
+    errors = conversion_errors(diagnostics, package)
+    if errors:
+        print_errors(errors)
+        raise SystemExit(1)
     diagnostics["counts"]["providerIndexByFlowUuid"] = len(provider_index["by_flow_uuid"])
     diagnostics["counts"]["providerIndexByMatchKey"] = len(provider_index["by_match_key"])
     diagnostics["counts"]["providerIndexProcesses"] = len(
@@ -1709,7 +1648,7 @@ def main() -> None:
 
     # Keep this muted by default: the UUID matcher table only needs rebuilding
     # when the ecoinvent Unit JSON source changes.
-    if should_write_provider_index_csv:
+    if should_write_provider_index_csv and uses_background:
         write_provider_index_csv(provider_index_csv, provider_index)
 
     zip_path = project_output_dir / f"{package_name}-openlca-jsonld.zip"
@@ -1717,12 +1656,6 @@ def main() -> None:
         package_dir = Path(temporary_dir) / "package"
         write_package_files(package_dir, package, diagnostics)
         zip_directory(package_dir, zip_path)
-
-    errors = conversion_errors(diagnostics, provider_index, package)
-    print_errors(errors)
-    if errors:
-        raise SystemExit(1)
-
 
 if __name__ == "__main__":
     main()

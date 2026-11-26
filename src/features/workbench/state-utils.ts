@@ -13,7 +13,7 @@ import type {
   ResolutionStatus,
   WorkbenchState,
 } from "@/features/workbench/types";
-import { convergeToEcoinventUnit } from "@/features/workbench/units";
+import { areUnitsEquivalent, convergeToEcoinventUnit } from "@/features/workbench/units";
 
 type PartialMoleculeRecord = Omit<Partial<MoleculeRecord>, "rows" | "evidence" | "exports" | "documentation"> & {
   rows?: Array<Partial<ReconstructionRow>>;
@@ -86,8 +86,23 @@ function parseNumericValue(value: unknown) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function formatScaledValue(value: number) {
-  return Number(value.toFixed(6)).toString();
+export function scaleInventoryRows(
+  rows: ReconstructionRow[],
+  mainOutput: ReconstructionRow | null,
+  target: number | null,
+) {
+  const recorded = parseNumericValue(mainOutput?.totalValue);
+  const factor = recorded !== null && recorded > 0 && target !== null && target > 0 ? target / recorded : null;
+  return rows.map((row) => {
+    const amount = parseNumericValue(row.totalValue);
+    const scaled = row.id === mainOutput?.id ? target : factor === null || amount === null ? null : amount * factor;
+    const valid = scaled !== null && Number.isFinite(scaled) && row.unit.trim();
+    return {
+      ...row,
+      totalScaledValue: valid ? String(scaled) : "",
+      scaledUnit: valid ? row.unit : "",
+    };
+  });
 }
 
 function normalizeListKey(value: string) {
@@ -214,7 +229,8 @@ export function createBlankRow(
   const timestamp = nowIso();
   const row = values ?? {};
   const ecoinventUnit = safeText(row.ecoinventUnit);
-  const unit = convergeToEcoinventUnit(safeText(row.unit, "kg"), ecoinventUnit);
+  const recordedUnit = safeText(row.unit, "kg");
+  const unit = recordedUnit.trim() ? convergeToEcoinventUnit(recordedUnit, ecoinventUnit) : "";
   const totalScaledValue = safeText(row.totalScaledValue);
   const scaledUnit = totalScaledValue
     ? convergeToEcoinventUnit(safeText(row.scaledUnit ?? row.unit, "kg"), ecoinventUnit)
@@ -481,36 +497,7 @@ function normalizeMoleculeRecord(molecule: PartialMoleculeRecord): MoleculeRecor
   const storedScaleUnit = safeText(molecule.scaleUnit);
   const referenceAmount = parseNumericValue(storedScaleReferenceAmount);
   const targetAmount = parseNumericValue(storedScaleTargetAmount);
-  const hasEffectiveScale = Boolean(
-    referenceAmount !== null &&
-    referenceAmount > 0 &&
-    targetAmount !== null &&
-    targetAmount > 0 &&
-    referenceAmount !== targetAmount &&
-    storedScaleUnit.trim(),
-  );
-  const scaleReferenceAmount = hasEffectiveScale ? storedScaleReferenceAmount : "";
-  const scaleTargetAmount = hasEffectiveScale ? storedScaleTargetAmount : "";
-  const scaleUnit = hasEffectiveScale ? storedScaleUnit : "";
-  const scaleFactor =
-    hasEffectiveScale && referenceAmount !== null && targetAmount !== null
-      ? targetAmount / referenceAmount
-      : null;
-  const rows = (molecule.rows ?? []).map((row) => {
-    const normalizedRow = createBlankRow(row.section ?? "INPUT", row.order ?? 1, {
-      ...row,
-      evidenceIds: row.evidenceIds ?? [],
-    });
-    const amount = parseNumericValue(normalizedRow.totalValue);
-
-    return scaleFactor !== null && amount !== null
-      ? {
-          ...normalizedRow,
-          totalScaledValue: formatScaledValue(amount * scaleFactor),
-          scaledUnit: normalizedRow.unit || scaleUnit,
-        }
-      : normalizedRow;
-  });
+  const rows = (molecule.rows ?? []).map((row) => createBlankRow(row.section ?? "INPUT", row.order ?? 1, row));
 
   const outputRows = rows.filter((row) => row.section === "OUTPUT" && row.openLcaFlowType !== "ELEMENTARY_FLOW");
   const storedMainOutputRowId = safeText(
@@ -527,7 +514,13 @@ function normalizeMoleculeRecord(molecule: PartialMoleculeRecord): MoleculeRecor
     (nameMatches.length === 1 ? nameMatches[0] : null) ??
     (outputRows.length === 1 ? outputRows[0] : null);
   const mainOutputRowId = selectedMainOutput?.id ?? "";
-  const normalizedRows = rows.map((row) => ({
+  const hasAppliedScale = selectedMainOutput &&
+    referenceAmount !== null && referenceAmount > 0 &&
+    referenceAmount === parseNumericValue(selectedMainOutput.totalValue) &&
+    targetAmount !== null && targetAmount > 0 &&
+    areUnitsEquivalent(storedScaleUnit, selectedMainOutput.unit) &&
+    Boolean(selectedMainOutput.totalScaledValue.trim());
+  const normalizedRows = scaleInventoryRows(rows, selectedMainOutput, hasAppliedScale ? targetAmount : null).map((row) => ({
     ...row,
     outputRole: row.section === "OUTPUT" ? (row.id === mainOutputRowId ? "main" as const : "other" as const) : "" as const,
   }));
@@ -557,9 +550,9 @@ function normalizeMoleculeRecord(molecule: PartialMoleculeRecord): MoleculeRecor
     needsReview: molecule.needsReview ?? false,
     topLevel: legacyHierarchy.topLevel ?? legacyHierarchy.isTopLevel ?? false,
     rootOrder: legacyHierarchy.rootOrder ?? 0,
-    scaleReferenceAmount,
-    scaleTargetAmount,
-    scaleUnit,
+    scaleReferenceAmount: storedScaleReferenceAmount,
+    scaleTargetAmount: storedScaleTargetAmount,
+    scaleUnit: storedScaleUnit,
     sourceWorkbook: safeText(molecule.sourceWorkbook, "Manual entry"),
     sourceSheet: safeText(molecule.sourceSheet),
     importSessionId: safeText(molecule.importSessionId, "manual"),

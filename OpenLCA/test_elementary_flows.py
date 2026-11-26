@@ -64,6 +64,45 @@ class ElementaryFlowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not in the ecoinvent 3.12 catalog"):
             generator.build_package(document, {}, generator.empty_provider_index())
 
+    def test_scaled_exchange_uses_recorded_amount_and_unit_at_full_precision(self):
+        for raw, unit, expected in (("0.000001", "kg", 2.5e-7), ("1000", "g", 0.25)):
+            with self.subTest(unit=unit):
+                document = three_activity_project()
+                row = document["project"]["molecules"][2]["rows"][1]
+                row.update(totalValue=raw, unit=unit, totalScaledValue="0", scaledUnit="kg")
+                package, diagnostics = generator.build_package(document, {}, generator.empty_provider_index())
+                self.assertEqual(generator.conversion_errors(diagnostics, package), [])
+                process_id = generator.stable_uuid("proxy-process", "elementary-smoke-test-C")
+                emission = next(x for x in package["processes"][process_id]["exchanges"] if x["flow"]["@id"] == FOSSIL_CO2)
+                self.assertEqual(emission["amount"], expected)
+
+    def test_missing_main_output_is_rejected(self):
+        document = three_activity_project()
+        document["project"]["molecules"][0]["rows"].pop(0)
+        with self.assertRaisesRegex(ValueError, "no unambiguous main output"):
+            generator.prepare_project_document(document)
+
+    def test_unclassified_emission_blocks_export_even_when_another_flow_is_resolved(self):
+        document = three_activity_project()
+        document["project"]["molecules"][1]["rows"][1].pop("openLcaFlowType")
+        package, diagnostics = generator.build_package(document, {}, generator.empty_provider_index())
+        errors = generator.conversion_errors(diagnostics, package)
+        self.assertTrue(any("stage B / Direct fossil carbon dioxide" in error for error in errors), errors)
+
+    def test_uncertainty_range_is_documented_at_the_applied_scale(self):
+        document = three_activity_project()
+        row = document["project"]["molecules"][2]["rows"][1]
+        row.update(uncertaintyEnabled=True, minimumValue="2", maximumValue="5")
+        package, _ = generator.build_package(document, {}, generator.empty_provider_index())
+        process_id = generator.stable_uuid("proxy-process", "elementary-smoke-test-C")
+        emission = next(x for x in package["processes"][process_id]["exchanges"] if x["flow"]["@id"] == FOSSIL_CO2)
+        self.assertIn("Scaled range in recorded units: 0.5 to 1.25 kg", emission["description"])
+        self.assertNotIn("uncertainty", emission)
+
+        row["minimumValue"] = "4"
+        with self.assertRaisesRegex(ValueError, "bounds that contain the recorded amount"):
+            generator.build_package(document, {}, generator.empty_provider_index())
+
 
 if __name__ == "__main__":
     unittest.main()

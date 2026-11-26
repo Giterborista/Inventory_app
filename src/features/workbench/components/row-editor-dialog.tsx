@@ -160,7 +160,7 @@ function parseNumeric(value: string | number | null | undefined) {
 }
 
 function formatScaled(value: number) {
-  return Number(value.toFixed(6)).toString();
+  return Number.isFinite(value) ? String(value) : "";
 }
 
 function convertMassValueToKg(value: string, unit: string) {
@@ -500,7 +500,8 @@ export function RowEditorDialog({
   const parsedMaximum = parseNumeric(draft.maximumValue);
   const uncertaintyInvalid =
     draft.uncertaintyEnabled &&
-    (parsedMinimum === null || parsedMaximum === null || parsedMinimum > parsedMaximum);
+    (parsedMinimum === null || parsedMaximum === null || parsedAmount === null ||
+      parsedMinimum > parsedAmount || parsedMaximum < parsedAmount);
   const referenceAmountInvalid = isReferenceOutputRow && (parsedAmount === null || parsedAmount <= 0);
   const unitComplete = draft.unit.trim().length > 0;
   const requiredDetailsComplete = identityComplete && unitComplete && !amountInvalid && !referenceAmountInvalid && !uncertaintyInvalid;
@@ -1000,7 +1001,7 @@ export function RowEditorDialog({
                     />
                   </label>
                   {uncertaintyInvalid ? (
-                    <p className="text-xs font-semibold text-alert sm:col-span-2">Enter numeric values with the minimum no greater than the maximum.</p>
+                    <p className="text-xs font-semibold text-alert sm:col-span-2">Enter numeric bounds that contain the recorded amount.</p>
                   ) : null}
                 </div>
               ) : null}

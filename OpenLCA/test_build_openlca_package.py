@@ -70,6 +70,9 @@ class OpenLcaGeneratorTests(unittest.TestCase):
             }
         }
 
+        with self.assertRaisesRegex(ValueError, "saved scale does not match"):
+            generator.prepare_project_document(document)
+        document["project"]["molecules"][0]["scaleReferenceAmount"] = "537.4"
         prepared, _ = generator.prepare_project_document(document)
         molecule = prepared["project"]["molecules"][0]
         reference = generator.reference_output(molecule)
@@ -300,6 +303,7 @@ class OpenLcaGeneratorTests(unittest.TestCase):
                             {
                                 "id": "parent-input",
                                 "name": "Child",
+                                "linkedMoleculeId": "child",
                                 "section": "INPUT",
                                 "order": 1,
                                 "totalValue": "102",
