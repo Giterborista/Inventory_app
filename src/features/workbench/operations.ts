@@ -1666,6 +1666,7 @@ export function saveReconstructionRow(
       const normalizedSynonyms = sanitizeStringList(effectiveValues.synonyms ?? []);
       const shouldBecomeMain =
         section === "OUTPUT" &&
+        effectiveValues.openLcaFlowType !== "ELEMENTARY_FLOW" &&
         !molecule.rows.some((row) => row.section === "OUTPUT" && row.id === molecule.mainOutputRowId);
       const newRow = createBlankRow(section, nextOrder, {
         ...effectiveValues,
@@ -1943,7 +1944,7 @@ export function setMoleculeMainOutput(
   rowId: string,
 ): WorkbenchState {
   return updateOneMolecule(state, moleculeId, (molecule) => {
-    const selected = molecule.rows.find((row) => row.id === rowId && row.section === "OUTPUT");
+    const selected = molecule.rows.find((row) => row.id === rowId && row.section === "OUTPUT" && row.openLcaFlowType !== "ELEMENTARY_FLOW");
     if (!selected) {
       return molecule;
     }

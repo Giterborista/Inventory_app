@@ -410,6 +410,15 @@ function RowTable({
                   </div>
                   {rowPreview ? <div className="mt-1 max-w-xl text-xs leading-5 text-slate">{rowPreview}</div> : null}
                   <div className="mt-2 flex flex-wrap items-center gap-2">
+                    {row.openLcaFlowType === "ELEMENTARY_FLOW" && row.openLcaElementaryFlowUuid ? (
+                      <button
+                        className="rounded-sm bg-lab px-2 py-1 text-[11px] font-semibold text-slate hover:text-ink"
+                        onClick={() => onOpenEditor(section, row, "dataset")}
+                        type="button"
+                      >
+                        {row.openLcaCompartment || "Elementary flow"}
+                      </button>
+                    ) : null}
                     {hasMeaningfulRo(row.ro) ? <span className="text-[11px] font-medium text-slate">RO {row.ro}</span> : null}
                     {linkedMolecule ? (
                       <button
@@ -444,7 +453,7 @@ function RowTable({
                 ) : null}
                 <td className="px-4 py-4">
                   <div className="grid grid-cols-[9.75rem_4rem_2rem] items-center justify-end gap-2 whitespace-nowrap">
-                    {section === "OUTPUT" && !referenceProductOutput ? (
+                    {section === "OUTPUT" && !referenceProductOutput && row.openLcaFlowType !== "ELEMENTARY_FLOW" ? (
                       <button
                         className="rounded-md px-2 py-2 text-center text-xs font-semibold text-slate transition hover:bg-accent/10 hover:text-accent"
                         onClick={() => onSetMainOutput(row.id)}

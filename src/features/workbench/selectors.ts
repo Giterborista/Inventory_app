@@ -129,20 +129,21 @@ export function getLinkedMolecule(project: ProjectRecord, row: ReconstructionRow
 
 export function getReferenceProductRow(molecule: MoleculeRecord) {
   const referenceProductName = molecule.referenceProductName || molecule.name;
+  const outputs = molecule.rows.filter((row) => row.section === "OUTPUT" && row.openLcaFlowType !== "ELEMENTARY_FLOW");
   return (
-    molecule.rows.find(
+    outputs.find(
       (row) => row.section === "OUTPUT" && row.id === molecule.mainOutputRowId,
     ) ??
-    molecule.rows.find(
+    outputs.find(
       (row) => row.section === "OUTPUT" && row.outputRole === "main",
     ) ??
-    molecule.rows.find(
+    outputs.find(
       (row) =>
         row.section === "OUTPUT" &&
         row.order === 1 &&
         row.name.trim() === referenceProductName.trim(),
     ) ??
-    molecule.rows.find(
+    outputs.find(
       (row) => row.section === "OUTPUT" && row.name.trim() === referenceProductName.trim(),
     ) ??
     null
@@ -192,6 +193,7 @@ export function getRowInventoryReviewIssues(
   const linkedMolecule = getLinkedMolecule(project, row);
   const referenceOutput = isReferenceProductRow(molecule, row);
   const hasDatasetConnection = hasEcoinventDatasetConnection(row);
+  const hasElementaryFlow = row.openLcaFlowType === "ELEMENTARY_FLOW" && Boolean(row.openLcaElementaryFlowUuid?.trim());
   const issues: InventoryReviewIssue[] = [];
 
   if (!row.unit.trim()) {
@@ -213,11 +215,12 @@ export function getRowInventoryReviewIssues(
     issues.push({ label: "Linked activity has no output", state: "alert", target: "linked-activity", rowId: row.id, rowName: row.name, section: row.section, linkedMoleculeId: linkedMolecule.id });
   }
 
-  if (!referenceOutput && !linkedMolecule && !hasDatasetConnection) {
+  if (!referenceOutput && !linkedMolecule && !hasDatasetConnection && !hasElementaryFlow) {
     issues.push({ label: "No dataset connection", state: "alert", target: "row-background", rowId: row.id, rowName: row.name, section: row.section });
   } else if (
     !referenceOutput &&
     !linkedMolecule &&
+    !hasElementaryFlow &&
     (row.ecoinventStatus === "unchecked" || row.ecoinventStatus === "in_progress")
   ) {
     issues.push({ label: "Review the selected dataset", state: "warning", target: "row-background", rowId: row.id, rowName: row.name, section: row.section });
@@ -226,7 +229,7 @@ export function getRowInventoryReviewIssues(
   if (
     !referenceOutput &&
     !linkedMolecule &&
-    hasDatasetConnection &&
+    (hasDatasetConnection || hasElementaryFlow) &&
     row.unit.trim() &&
     row.ecoinventUnit.trim() &&
     !areUnitsEquivalent(row.unit, row.ecoinventUnit)

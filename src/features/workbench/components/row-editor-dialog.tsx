@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { EcoinventLookupDialog } from "@/features/workbench/components/ecoinvent-lookup-dialog";
+import { ElementaryFlowPicker, type ElementaryFlow } from "@/features/workbench/components/elementary-flow-picker";
 import { appFeatures } from "@/features/workbench/app-features";
 import { CreateMoleculeDialog } from "@/features/workbench/components/create-molecule-dialog";
 import { EvidenceLedgerControl } from "@/features/workbench/components/evidence-ledger-control";
@@ -50,6 +51,9 @@ type RowEditorDialogProps = {
 };
 
 type RowDraft = {
+  openLcaFlowType: ReconstructionRow["openLcaFlowType"];
+  openLcaElementaryFlowUuid: string;
+  openLcaCompartment: string;
   section: ReconstructionSection;
   objectKind: ObjectKind;
   name: string;
@@ -104,6 +108,9 @@ function buildDraft(
 
   return {
     section: row?.section ?? section,
+    openLcaFlowType: row?.openLcaFlowType ?? "",
+    openLcaElementaryFlowUuid: row?.openLcaElementaryFlowUuid ?? "",
+    openLcaCompartment: row?.openLcaCompartment ?? "",
     objectKind: row?.objectKind ?? "generic_object",
     name: row?.name ?? "",
     synonyms: row?.synonyms.join(", ") ?? "",
@@ -301,6 +308,7 @@ export function RowEditorDialog({
   const [activityConnectionMode, setActivityConnectionMode] = useState<"existing" | "import">("existing");
   const [lookupOpen, setLookupOpen] = useState(false);
   const [ecoinventLookupOpen, setEcoinventLookupOpen] = useState(false);
+  const [elementaryLookupOpen, setElementaryLookupOpen] = useState(false);
   const [activePanel, setActivePanel] = useState<"details" | "dataset" | "notes">("details");
   const [linkedActivityNotice, setLinkedActivityNotice] = useState<string | null>(null);
   const [createdRowId, setCreatedRowId] = useState<string | null>(null);
@@ -321,6 +329,7 @@ export function RowEditorDialog({
     setReuseSearchOpen(false);
     setActivityConnectionMode("existing");
     setEcoinventLookupOpen(false);
+    setElementaryLookupOpen(false);
     setActivePanel(initialPanel);
     setLinkedActivityNotice(null);
     setCreatedRowId(null);
@@ -500,7 +509,10 @@ export function RowEditorDialog({
   const ecoinventUnit = draft.ecoinventUnit.trim();
   const hasUnitMismatch =
     Boolean(userUnit && ecoinventUnit) && !areUnitsEquivalent(userUnit, ecoinventUnit);
-  const selectedDataSource = isLinkedProjectItem
+  const elementarySelected = draft.openLcaFlowType === "ELEMENTARY_FLOW" && Boolean(draft.openLcaElementaryFlowUuid);
+  const selectedDataSource = elementarySelected
+    ? "elementary"
+    : isLinkedProjectItem
     ? "activity"
     : hasEcoinventMatch
       ? "ecoinvent"
@@ -577,6 +589,9 @@ export function RowEditorDialog({
   const clearDataSourceConnection = () => {
     setDraft((current) => ({
       ...current,
+      openLcaFlowType: "",
+      openLcaElementaryFlowUuid: "",
+      openLcaCompartment: "",
       linkedMoleculeId: null,
       ecoinventStatus: "unchecked",
       ecoinventDatasetId: "",
@@ -587,8 +602,21 @@ export function RowEditorDialog({
       ecoinventUnit: "",
     }));
     setLinkedActivityNotice(null);
+    setElementaryLookupOpen(false);
     setReuseSearchOpen(false);
     setSearchQuery("");
+  };
+
+  const applyElementaryFlow = (flow: ElementaryFlow) => {
+    setDraft((current) => ({
+      ...current,
+      openLcaFlowType: "ELEMENTARY_FLOW",
+      openLcaElementaryFlowUuid: flow.id,
+      openLcaCompartment: flow.context,
+      ecoinventStatus: "unchecked",
+      ecoinventUnit: flow.unit,
+    }));
+    setElementaryLookupOpen(false);
   };
 
   const markMissingFromEcoinvent = () => {
@@ -650,6 +678,9 @@ export function RowEditorDialog({
     formula: draft.objectKind === "molecule" ? draft.formula : "",
     pubchemMatch: draft.objectKind === "molecule" ? draft.pubchemMatch : null,
     linkedMoleculeId: draft.linkedMoleculeId,
+    openLcaFlowType: draft.openLcaFlowType,
+    openLcaElementaryFlowUuid: draft.openLcaElementaryFlowUuid,
+    openLcaCompartment: draft.openLcaCompartment,
     ecoinventStatus: isLinkedProjectItem ? "missing" : draft.ecoinventStatus,
     ecoinventDatasetId: isLinkedProjectItem || isReferenceOutputRow ? "" : draft.ecoinventDatasetId,
     ecoinventDatasetUuid: isLinkedProjectItem || isReferenceOutputRow ? "" : draft.ecoinventDatasetUuid,
@@ -1254,8 +1285,21 @@ export function RowEditorDialog({
                       selected={selectedDataSource === "missing"}
                       title="No suitable dataset available"
                     />
+                    <DataSourceOption
+                      actionLabel="Search"
+                      description={draft.section === "OUTPUT" ? "An emission released directly to air, water or soil." : "A resource taken directly from the environment."}
+                      disabled={selectedDataSource !== null && selectedDataSource !== "elementary"}
+                      onRemove={clearDataSourceConnection}
+                      onSelect={() => setElementaryLookupOpen((current) => !current)}
+                      removeLabel="Remove elementary flow connection"
+                      selected={elementarySelected}
+                      title="Link an elementary flow"
+                    />
                   </div>
                 )}
+                {elementaryLookupOpen && !isReferenceOutputRow && (!selectedDataSource || elementarySelected) ? (
+                  <ElementaryFlowPicker initialQuery={draft.name} onSelect={applyElementaryFlow} section={draft.section} />
+                ) : null}
                 {reuseSearchOpen && !isReferenceOutputRow ? (
                   <div className="mt-5 border-t border-mist/60 pt-4">
                     <div>
@@ -1362,6 +1406,11 @@ export function RowEditorDialog({
                   </div>
                 ) : null}
               </div>
+            ) : elementarySelected ? (
+              <div className="mt-4 border-l-2 border-slate px-4 py-2 text-sm text-slate">
+                Elementary flow linked{draft.openLcaCompartment ? ` · ${draft.openLcaCompartment}` : ""}
+                {draft.ecoinventUnit ? ` · ${draft.ecoinventUnit}` : ""}
+              </div>
             ) : draft.ecoinventStatus === "missing" ? (
               <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-mist bg-lab px-4 py-4">
                 <div>
@@ -1381,11 +1430,11 @@ export function RowEditorDialog({
                   Create activity
                 </button>
               </div>
-            ) : (
+            ) : !elementaryLookupOpen ? (
               <div className="mt-4 rounded-lg border border-dashed border-mist bg-lab px-4 py-5 text-sm leading-6 text-slate">
                 No ecoinvent dataset selected yet. Search ecoinvent, or mark the item as missing.
               </div>
-            )}
+            ) : null}
           </section>
           ) : null}
 

@@ -38,6 +38,7 @@ REFERENCE_DATA_DIR = BASE_DIR / "reference-data"
 DEFAULT_ECOINVENT_XLSX = BASE_DIR / "Cut-off Cumulative LCIA v3.12 2.xlsx"
 DEFAULT_UUID_MATCHER_TABLE = REFERENCE_DATA_DIR / "UUID_matcher_table.csv"
 DEFAULT_REFERENCE_METADATA = BASE_DIR / "ecoinvent_reference_metadata.json"
+ELEMENTARY_FLOW_CATALOG = BASE_DIR.parent / "public" / "data" / "ecoinvent-elementary-flows-3.12.json"
 
 PACKAGE_SCHEMA_VERSION = "2.0"
 PACKAGE_CONTEXT = "https://greendelta.github.io/olca-schema/context.jsonld"
@@ -285,7 +286,10 @@ def row_unit(row: dict[str, Any]) -> str:
 
 
 def output_rows(molecule: dict[str, Any]) -> list[dict[str, Any]]:
-    return [row for row in molecule.get("rows", []) if row.get("section") == "OUTPUT"]
+    return [
+        row for row in molecule.get("rows", [])
+        if row.get("section") == "OUTPUT" and row.get("openLcaFlowType") != "ELEMENTARY_FLOW"
+    ]
 
 
 def close_amount(left: float, right: float, relative_tolerance: float = 1e-6) -> bool:
@@ -355,6 +359,7 @@ def prepare_project_document(project_document: dict[str, Any]) -> tuple[dict[str
         for row in molecule.get("rows", []):
             if (
                 row.get("section") != "INPUT"
+                or row.get("openLcaFlowType") == "ELEMENTARY_FLOW"
                 or row.get("linkedMoleculeId")
                 or row.get("ecoinventName")
                 or row.get("needsReview") is True
@@ -1046,6 +1051,10 @@ def build_package(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     project = project_document["project"]
     molecules = project.get("molecules", [])
+    elementary_flows = {}
+    if any(row.get("openLcaFlowType") == "ELEMENTARY_FLOW" for molecule in molecules for row in molecule.get("rows", [])):
+        catalog = json.loads(ELEMENTARY_FLOW_CATALOG.read_text(encoding="utf-8"))
+        elementary_flows = {entry["id"]: entry for entry in catalog["flows"]}
     molecules_by_id = {molecule["id"]: molecule for molecule in molecules}
     process_ids = {molecule["id"]: stable_uuid("proxy-process", molecule["id"]) for molecule in molecules}
 
@@ -1198,7 +1207,28 @@ def build_package(
                     diagnostics["counts"]["unitConversions"] += 1
                 amount = converted
 
-            if linked_id and linked_id in molecules_by_id:
+            if row.get("openLcaFlowType") == "ELEMENTARY_FLOW":
+                flow_id = str(row.get("openLcaElementaryFlowUuid") or "").strip().lower()
+                selected = elementary_flows.get(flow_id)
+                label = f"{molecule.get('name')} / {row.get('name')}"
+                if not selected:
+                    raise ValueError(f"{label}: elementary flow UUID '{flow_id}' is not in the ecoinvent 3.12 catalog.")
+                if selected["section"] != row.get("section") or linked_id:
+                    raise ValueError(f"{label}: elementary flow direction or activity link conflicts with its catalog entry.")
+                if not input_unit:
+                    raise ValueError(f"{label}: elementary flow unit is missing.")
+                try:
+                    amount = convert_amount(amount, input_unit, selected["unit"])
+                except ValueError as exc:
+                    raise ValueError(f"{label}: {exc}") from exc
+                exchange_flow_ref = ref("Flow", flow_id, selected["name"])
+                # openLCA uses the existing flow's reference property and unit when omitted.
+                unit_ref = flow_property_ref = None
+                register_generated_unit = False
+                extra_description = f"Elementary flow: {selected['name']} ({selected['context']})."
+                counts = diagnostics["counts"]
+                counts["matchedElementaryFlows"] = counts.get("matchedElementaryFlows", 0) + 1
+            elif linked_id and linked_id in molecules_by_id:
                 child = molecules_by_id[linked_id]
                 exchange_flow_ref = ref("Flow", proxy_flow_ids[linked_id], child.get("referenceProductName") or child.get("name"))
                 if not is_secondary_output:
@@ -1376,10 +1406,11 @@ def build_package(
                 "isInput": not is_secondary_output,
                 "isQuantitativeReference": False,
                 "flow": exchange_flow_ref,
-                "unit": unit_ref,
-                "flowProperty": flow_property_ref,
                 "description": exchange_description(row, extra_description),
             }
+            if unit_ref is not None:
+                exchange["unit"] = unit_ref
+                exchange["flowProperty"] = flow_property_ref
             if provider_ref:
                 exchange["defaultProvider"] = provider_ref
             exchanges.append(exchange)
@@ -1643,7 +1674,11 @@ def main() -> None:
         print_errors([str(exc)])
         raise SystemExit(1) from exc
 
-    package, diagnostics = build_package(project_document, ecoinvent_index, provider_index, reference_metadata)
+    try:
+        package, diagnostics = build_package(project_document, ecoinvent_index, provider_index, reference_metadata)
+    except (OSError, ValueError) as exc:
+        print_errors([str(exc)])
+        raise SystemExit(1) from exc
     diagnostics["counts"]["providerIndexByFlowUuid"] = len(provider_index["by_flow_uuid"])
     diagnostics["counts"]["providerIndexByMatchKey"] = len(provider_index["by_match_key"])
     diagnostics["counts"]["providerIndexProcesses"] = len(

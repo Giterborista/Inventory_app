@@ -260,6 +260,9 @@ export function createBlankRow(
     ecoinventName: safeText(row.ecoinventName),
     ecoinventReferenceProduct: safeText(row.ecoinventReferenceProduct),
     ecoinventUnit,
+    openLcaFlowType: row.openLcaFlowType === "ELEMENTARY_FLOW" ? "ELEMENTARY_FLOW" : "",
+    openLcaElementaryFlowUuid: safeText(row.openLcaElementaryFlowUuid),
+    openLcaCompartment: safeText(row.openLcaCompartment),
     notes: safeText(row.notes),
     relevant: safeText(row.relevant),
     formula: safeText(row.formula),
@@ -509,7 +512,7 @@ function normalizeMoleculeRecord(molecule: PartialMoleculeRecord): MoleculeRecor
       : normalizedRow;
   });
 
-  const outputRows = rows.filter((row) => row.section === "OUTPUT");
+  const outputRows = rows.filter((row) => row.section === "OUTPUT" && row.openLcaFlowType !== "ELEMENTARY_FLOW");
   const storedMainOutputRowId = safeText(
     (molecule as PartialMoleculeRecord & { mainOutputRowId?: string }).mainOutputRowId,
   );

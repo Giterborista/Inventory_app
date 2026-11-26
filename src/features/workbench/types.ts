@@ -142,6 +142,9 @@ export type ReconstructionRow = {
   ecoinventName: string;
   ecoinventReferenceProduct: string;
   ecoinventUnit: string;
+  openLcaFlowType?: "" | "ELEMENTARY_FLOW";
+  openLcaElementaryFlowUuid?: string;
+  openLcaCompartment?: string;
   notes: string;
   relevant: string;
   formula: string;

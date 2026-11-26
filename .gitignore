@@ -35,6 +35,7 @@ Simapro_importer/
 OpenLCA/*
 !OpenLCA/build_openlca_package.py
 !OpenLCA/test_build_openlca_package.py
+!OpenLCA/test_elementary_flows.py
 outputs/
 tmp/
 *.py[cod]
