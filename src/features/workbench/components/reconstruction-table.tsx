@@ -441,7 +441,12 @@ function RowTable({
                   </div>
                 </td>
                 <td className="px-4 py-4 text-sm text-ink">
-                  {amountDisplay}
+                  {row.amountUnknown ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-sm bg-amber-400/15 px-2 py-1 text-[11px] font-semibold text-[var(--unknown-text)]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#facc15]" />
+                      Unknown
+                    </span>
+                  ) : amountDisplay}
                   {row.amountSource ? (
                     <span className="mt-1 block text-[10px] font-semibold capitalize text-slate">{row.amountSource}</span>
                   ) : null}
@@ -452,7 +457,7 @@ function RowTable({
                 ) : null}
                 <td className="px-4 py-4">
                   <div className="grid grid-cols-[9.75rem_4rem_2rem] items-center justify-end gap-2 whitespace-nowrap">
-                    {section === "OUTPUT" && !referenceProductOutput && row.openLcaFlowType !== "ELEMENTARY_FLOW" ? (
+                    {section === "OUTPUT" && !referenceProductOutput && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW" ? (
                       <button
                         className="rounded-md px-2 py-2 text-center text-xs font-semibold text-slate transition hover:bg-accent/10 hover:text-accent"
                         onClick={() => onSetMainOutput(row.id)}

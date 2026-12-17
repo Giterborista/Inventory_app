@@ -61,6 +61,7 @@ type RowDraft = {
   reactionValue: string;
   cleaningValue: string;
   totalValue: string;
+  amountUnknown: boolean;
   uncertaintyEnabled: boolean;
   minimumValue: string;
   maximumValue: string;
@@ -117,6 +118,7 @@ function buildDraft(
     reactionValue: row?.reactionValue ?? "",
     cleaningValue: row?.cleaningValue ?? "",
     totalValue: row?.totalValue || fallbackAmount,
+    amountUnknown: row?.amountUnknown === true,
     uncertaintyEnabled: row?.uncertaintyEnabled ?? false,
     minimumValue: row?.minimumValue ?? "",
     maximumValue: row?.maximumValue ?? "",
@@ -330,7 +332,7 @@ export function RowEditorDialog({
     setActivityConnectionMode("existing");
     setEcoinventLookupOpen(false);
     setElementaryLookupOpen(false);
-    setActivePanel(initialPanel);
+    setActivePanel(initialRow?.amountUnknown && initialPanel === "dataset" ? "details" : initialPanel);
     setLinkedActivityNotice(null);
     setCreatedRowId(null);
     setNameTipOpen(false);
@@ -504,7 +506,7 @@ export function RowEditorDialog({
       parsedMinimum > parsedAmount || parsedMaximum < parsedAmount);
   const referenceAmountInvalid = isReferenceOutputRow && (parsedAmount === null || parsedAmount <= 0);
   const unitComplete = draft.unit.trim().length > 0;
-  const requiredDetailsComplete = identityComplete && unitComplete && !amountInvalid && !referenceAmountInvalid && !uncertaintyInvalid;
+  const requiredDetailsComplete = identityComplete && (draft.amountUnknown || (unitComplete && !amountInvalid && !referenceAmountInvalid && !uncertaintyInvalid));
   const hasEcoinventMatch = Boolean(draft.ecoinventDatasetId || draft.ecoinventDatasetUuid);
   const userUnit = draft.unit.trim();
   const ecoinventUnit = draft.ecoinventUnit.trim();
@@ -520,9 +522,10 @@ export function RowEditorDialog({
       : draft.ecoinventStatus === "missing"
         ? "missing"
         : null;
-  const canEditEcoinvent = identityComplete && !isReferenceOutputRow;
+  const canMarkUnknown = !isReferenceOutputRow && (!selectedDataSource || selectedDataSource === "missing");
+  const canEditEcoinvent = identityComplete && !isReferenceOutputRow && !draft.amountUnknown;
   const canEditDocumentation = identityComplete;
-  const canSave = requiredDetailsComplete && !hasUnitMismatch;
+  const canSave = requiredDetailsComplete && (draft.amountUnknown ? canMarkUnknown : !hasUnitMismatch);
   const dataSourceComplete = isReferenceOutputRow || selectedDataSource !== null;
   useEffect(() => {
     if (!open || !selectedDataSource) return;
@@ -691,6 +694,7 @@ export function RowEditorDialog({
     ecoinventUnit: isLinkedProjectItem || isReferenceOutputRow ? "" : draft.ecoinventUnit,
     rawEcoinventStatus: isReferenceOutputRow ? "OK" : resolutionLabels[isLinkedProjectItem ? "missing" : draft.ecoinventStatus],
     evidenceLedger: draft.evidenceLedger,
+    amountUnknown: draft.amountUnknown,
   });
   const importActivityFile = async (file: File) => {
     if (selectedDataSource && selectedDataSource !== "activity") return;
@@ -791,7 +795,7 @@ export function RowEditorDialog({
         <div className="grid min-h-0 flex-1 overflow-hidden lg:grid-cols-[14rem_minmax(0,1fr)]">
           <aside className="min-w-0 max-w-full overflow-hidden border-b border-mist/60 bg-lab/80 p-3 lg:h-full lg:border-b-0 lg:border-r">
             <div className="flex max-w-full gap-2 overflow-x-auto pb-1 lg:block lg:space-y-2 lg:pb-0">
-              {rowEditorSteps.map((step, index) => (
+              {rowEditorSteps.filter((step) => !draft.amountUnknown || step.id !== "dataset").map((step, index) => (
                 <EditorSectionTab
                   active={activePanel === step.id}
                   completed={step.id === "details" ? requiredDetailsComplete : step.id === "dataset" ? dataSourceComplete : Boolean(draft.amountSource || draft.description || draft.reference || draft.notes)}
@@ -874,20 +878,41 @@ export function RowEditorDialog({
               </div>
             </div>
 
-            {draft.objectKind === "molecule" ? (
-              <div className="mt-4 border-t border-mist/60 pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-ink">Chemical identity</div>
-                  <div className="mt-0.5 text-xs text-helper">Search PubChem to confirm the chemical name and identifiers.</div>
-                </div>
-                <button
-                  className="theme-popover rounded-md border border-helper px-3 py-2 text-xs font-semibold text-helper transition hover:bg-helper-soft"
-                  onClick={() => setLookupOpen(true)}
-                  type="button"
-                >
-                  Look up in PubChem
-                </button>
+            <div className="mt-4 border-t border-mist/60 pt-4">
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                {draft.objectKind === "molecule" && (
+                  <>
+                    <div className="mr-auto">
+                      <div className="text-sm font-semibold text-ink">Chemical identity</div>
+                      <div className="mt-0.5 text-xs text-helper">Search PubChem to confirm the chemical name and identifiers.</div>
+                    </div>
+                    <button
+                      className="theme-popover rounded-md border border-helper px-3 py-2 text-xs font-semibold text-helper transition hover:bg-helper-soft"
+                      onClick={() => setLookupOpen(true)}
+                      type="button"
+                    >
+                      Look up in PubChem
+                    </button>
+                  </>
+                )}
+                {!isReferenceOutputRow && (
+                  <label
+                    className={`inline-flex items-center gap-2 rounded-md border border-mist px-3 py-2 text-xs font-semibold ${canMarkUnknown ? "cursor-pointer text-ink hover:bg-lab" : "cursor-not-allowed text-slate opacity-60"}`}
+                    title={canMarkUnknown ? undefined : "Remove the connection in Data source first."}
+                  >
+                    <input
+                      className="h-4 w-4 accent-amber-500"
+                      type="checkbox"
+                      disabled={!canMarkUnknown}
+                      checked={draft.amountUnknown}
+                      onChange={(event) => {
+                        const amountUnknown = event.target.checked;
+                        setDraft((current) => ({ ...current, amountUnknown }));
+                      }}
+                    />
+                    Mark as unknown
+                  </label>
+                )}
               </div>
               {draft.pubchemMatch ? (
                 <div className="mt-3 border-l-2 border-slate px-3 py-2 text-xs text-slate" role="status">
@@ -895,9 +920,13 @@ export function RowEditorDialog({
                   <span className="mt-1 block">{[draft.cas && `CAS ${draft.cas}`, draft.formula, draft.iupac].filter(Boolean).join(" · ")}</span>
                 </div>
               ) : null}
-              </div>
-            ) : null}
+            </div>
 
+            {draft.amountUnknown ? (
+              <p role="status" className="mt-4 rounded-md border border-amber-500/40 bg-amber-400/10 px-4 py-3 text-sm text-ink">
+                Saving keeps the name and documentation but clears the amount and uncertainty. This flow is excluded from calculations and openLCA.
+              </p>
+            ) : <>
             <div className="mt-4 grid gap-4 md:grid-cols-2">
               <label className={`block rounded-md ${highlightedField === "totalValue" ? "ring-2 ring-accent/50 ring-offset-4 ring-offset-white" : ""}`} data-project-issue-field="totalValue">
                 <span className="text-sm font-medium text-ink">Amount</span>
@@ -1006,6 +1035,8 @@ export function RowEditorDialog({
                 </div>
               ) : null}
             </div>
+
+            </>}
 
             <div className="mt-5 border-t border-mist/60 pt-4">
             <div className="hidden">
@@ -1239,7 +1270,7 @@ export function RowEditorDialog({
           </section>
           ) : null}
 
-          {activePanel === "dataset" ? (
+          {activePanel === "dataset" && !draft.amountUnknown ? (
           <section className={`rounded-md p-1 ${highlightedField === "ecoinventDatasetId" ? "ring-2 ring-accent/50 ring-offset-4 ring-offset-white" : ""}`} data-project-issue-field="ecoinventDatasetId" data-tutorial="row-editor-dataset">
 	            <div>
 	              <h3 className="text-lg font-semibold text-ink">How is this {draft.section === "INPUT" ? "input" : "output"} represented?</h3>
@@ -1453,7 +1484,7 @@ export function RowEditorDialog({
               </p>
             ) : null}
             <div className="mt-4 grid gap-4">
-              <fieldset className="relative border-b border-mist/60 pb-5">
+              {!draft.amountUnknown && <fieldset className="relative border-b border-mist/60 pb-5">
                 <legend className="px-1">
                   <span className="inline-flex items-center gap-2 text-sm font-semibold text-ink">
                     How was this {draft.uncertaintyEnabled ? "amount or range" : "amount"} obtained?
@@ -1496,7 +1527,7 @@ export function RowEditorDialog({
                     </button>
                   ))}
                 </div>
-              </fieldset>
+              </fieldset>}
 
               <label className="block md:col-span-2">
                 <span className="text-sm font-medium text-ink">
@@ -1545,7 +1576,7 @@ export function RowEditorDialog({
 
         <div className="flex flex-col items-stretch gap-3 border-t border-mist/80 bg-white/90 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
           <div className="text-sm text-alert">
-            {hasUnitMismatch
+            {!draft.amountUnknown && hasUnitMismatch
               ? `${unitMismatchMessage(userUnit, ecoinventUnit)}. Change the flow unit or remove the database connection.`
               : !canSave && uncertaintyInvalid
               ? "Check the uncertainty range."
@@ -1554,9 +1585,9 @@ export function RowEditorDialog({
                 : ""}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {activePanel === "details" ? <button className="rounded-sm px-3 py-2 text-sm font-medium text-slate transition hover:bg-white/5 hover:text-ink" onClick={onClose} type="button">Cancel</button> : <button className="rounded-sm px-3 py-2 text-sm font-medium text-slate transition hover:bg-white/5 hover:text-ink" onClick={() => setActivePanel(activePanel === "notes" ? "dataset" : "details")} type="button">Back</button>}
+            {activePanel === "details" ? <button className="rounded-sm px-3 py-2 text-sm font-medium text-slate transition hover:bg-white/5 hover:text-ink" onClick={onClose} type="button">Cancel</button> : <button className="rounded-sm px-3 py-2 text-sm font-medium text-slate transition hover:bg-white/5 hover:text-ink" onClick={() => setActivePanel(activePanel === "notes" && !draft.amountUnknown ? "dataset" : "details")} type="button">Back</button>}
             {activePanel !== "notes" ? (
-              <button className="rounded-sm bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#ad4141] disabled:cursor-not-allowed disabled:bg-mist" data-tutorial={activePanel === "dataset" ? "row-editor-next-documentation" : undefined} disabled={activePanel === "details" ? !requiredDetailsComplete : !dataSourceComplete} onClick={() => setActivePanel(activePanel === "details" ? "dataset" : "notes")} type="button">Next: {activePanel === "details" ? "Data source" : "Documentation"}</button>
+              <button className="rounded-sm bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#ad4141] disabled:cursor-not-allowed disabled:bg-mist" data-tutorial={activePanel === "dataset" ? "row-editor-next-documentation" : undefined} disabled={activePanel === "details" ? !requiredDetailsComplete : !dataSourceComplete} onClick={() => setActivePanel(activePanel === "details" && !draft.amountUnknown ? "dataset" : "notes")} type="button">Next: {activePanel === "details" && !draft.amountUnknown ? "Data source" : "Documentation"}</button>
             ) : (
               <button className="rounded-sm bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#ad4141] disabled:cursor-not-allowed disabled:bg-mist" disabled={!canSave} onClick={() => { if (!canSave) return; const targetRowId = initialRow?.id ?? createdRowId ?? makeClientId("row"); onSave(buildRowPayload(targetRowId), targetRowId); }} type="button">{initialRow ? `Save ${draft.section.toLowerCase()}` : `Add ${draft.section.toLowerCase()}`}</button>
             )}

@@ -122,6 +122,7 @@ export type ReconstructionRow = {
   reactionValue: string;
   cleaningValue: string;
   totalValue: string;
+  amountUnknown?: boolean;
   uncertaintyEnabled: boolean;
   minimumValue: string;
   maximumValue: string;

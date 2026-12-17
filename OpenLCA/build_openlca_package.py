@@ -279,9 +279,27 @@ def row_unit(row: dict[str, Any]) -> str:
     return str(row.get("unit") or "").strip()
 
 
+def inventory_rows(molecule: dict[str, Any]) -> list[dict[str, Any]]:
+    """Exclude intentional placeholders before matching, scaling or checking exchanges."""
+    rows = []
+    main_id = molecule.get("mainOutputRowId") or molecule.get("referenceOutputRowId")
+    for row in molecule.get("rows", []):
+        unknown = row.get("amountUnknown", False)
+        if not isinstance(unknown, bool):
+            raise ValueError(f"{row.get('name')}: amountUnknown must be a boolean.")
+        if not unknown:
+            rows.append(row)
+            continue
+        if (main_id and row.get("id") == main_id) or row.get("outputRole") == "main" or row.get("isReferenceOutput") is True:
+            raise ValueError(f"{molecule.get('name')}: the main output cannot be marked unknown.")
+        if row.get("linkedMoleculeId"):
+            raise ValueError(f"{row.get('name')}: remove the activity link before marking the amount unknown.")
+    return rows
+
+
 def output_rows(molecule: dict[str, Any]) -> list[dict[str, Any]]:
     return [
-        row for row in molecule.get("rows", [])
+        row for row in inventory_rows(molecule)
         if row.get("section") == "OUTPUT" and row.get("openLcaFlowType") != "ELEMENTARY_FLOW"
     ]
 
@@ -362,7 +380,7 @@ def prepare_project_document(project_document: dict[str, Any]) -> tuple[dict[str
     corrections: list[dict[str, Any]] = []
     molecules = prepared.get("project", {}).get("molecules", [])
     for molecule in molecules:
-        rows = molecule.setdefault("rows", [])
+        rows = inventory_rows(molecule)
         outputs = output_rows(molecule)
         selected = reference_output(molecule)
         if selected is None:
@@ -1005,7 +1023,7 @@ def build_package(
     project = project_document["project"]
     molecules = project.get("molecules", [])
     elementary_flows = {}
-    if any(row.get("openLcaFlowType") == "ELEMENTARY_FLOW" for molecule in molecules for row in molecule.get("rows", [])):
+    if any(row.get("openLcaFlowType") == "ELEMENTARY_FLOW" for molecule in molecules for row in inventory_rows(molecule)):
         catalog = json.loads(ELEMENTARY_FLOW_CATALOG.read_text(encoding="utf-8"))
         elementary_flows = {entry["id"]: entry for entry in catalog["flows"]}
     molecules_by_id = {molecule["id"]: molecule for molecule in molecules}
@@ -1013,7 +1031,7 @@ def build_package(
         raise ValueError("Project contains duplicate activity IDs.")
     dependencies = {
         molecule["id"]: [
-            row["linkedMoleculeId"] for row in molecule.get("rows", [])
+            row["linkedMoleculeId"] for row in inventory_rows(molecule)
             if row.get("section") == "INPUT" and row.get("linkedMoleculeId")
         ]
         for molecule in molecules
@@ -1108,7 +1126,7 @@ def build_package(
 
         exchange_rows = [
             row
-            for row in molecule.get("rows", [])
+            for row in inventory_rows(molecule)
             if row.get("section") == "INPUT" or (row.get("section") == "OUTPUT" and row is not output)
         ]
         for row in sorted(exchange_rows, key=lambda item: (item.get("section") != "INPUT", item.get("order") or 0)):
@@ -1599,7 +1617,7 @@ def main() -> None:
             row.get("ecoinventStatus") == "present" and row.get("ecoinventName")
             and not row.get("linkedMoleculeId") and row.get("openLcaFlowType") != "ELEMENTARY_FLOW"
             for molecule in project_document["project"].get("molecules", [])
-            for row in molecule.get("rows", []) if not row.get("isReferenceOutput")
+            for row in inventory_rows(molecule) if not row.get("isReferenceOutput")
         )
         ecoinvent_index = load_ecoinvent_index(ecoinvent_xlsx) if uses_background else {}
         provider_index = load_provider_index(provider_index_path) if uses_background else empty_provider_index()

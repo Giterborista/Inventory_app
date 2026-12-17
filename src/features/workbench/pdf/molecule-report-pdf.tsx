@@ -502,7 +502,7 @@ function InventoryTable({ rows, title }: { rows: ReconstructionRow[]; title: str
                   </View>
                   <Text style={[styles.cell, styles.cellReaction]}>{safeText(row.reactionValue)}</Text>
                   <Text style={[styles.cell, styles.cellCleaning]}>{safeText(row.cleaningValue)}</Text>
-                  <Text style={[styles.cell, styles.cellTotal]}>{safeText(row.totalValue)}</Text>
+                  <Text style={[styles.cell, styles.cellTotal]}>{row.amountUnknown ? "Unknown" : safeText(row.totalValue)}</Text>
                   <Text style={[styles.cell, styles.cellScaled]}>
                     {safeText(row.totalScaledValue)}
                     {row.scaledUnit ? ` ${row.scaledUnit}` : ""}

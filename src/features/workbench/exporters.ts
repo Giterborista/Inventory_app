@@ -291,7 +291,7 @@ function renderInventoryTable(rows: ReconstructionRow[]) {
               </td>
               <td>${escapeHtml(row.reactionValue || "")}</td>
               <td>${escapeHtml(row.cleaningValue || "")}</td>
-              <td>${escapeHtml(row.totalValue || "")}</td>
+              <td>${row.amountUnknown ? "Unknown" : escapeHtml(row.totalValue || "")}</td>
               <td>${escapeHtml(row.totalScaledValue || "")}${row.scaledUnit ? ` ${escapeHtml(row.scaledUnit)}` : ""}</td>
               <td>
                 <strong>${escapeHtml(row.rawEcoinventStatus || resolutionLabels[row.ecoinventStatus])}</strong>

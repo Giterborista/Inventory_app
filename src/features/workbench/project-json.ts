@@ -152,6 +152,9 @@ function migrateEcoinventCheck(value: unknown): EcoinventCheckRecord | null {
 
 function migrateRow(value: unknown): Partial<ReconstructionRow> {
   const record = asRecord(value, "Reconstruction row");
+  if (record.amountUnknown !== undefined && typeof record.amountUnknown !== "boolean") {
+    throw new Error(`${record.name || record.id}: amountUnknown must be a boolean.`);
+  }
   const legacyStep = asString(record.stepLabel).trim();
 
   return {
@@ -171,6 +174,7 @@ function migrateRow(value: unknown): Partial<ReconstructionRow> {
     reactionValue: asString(record.reactionValue),
     cleaningValue: asString(record.cleaningValue),
     totalValue: asString(record.totalValue),
+    amountUnknown: record.amountUnknown === true,
     uncertaintyEnabled: Boolean(record.uncertaintyEnabled),
     minimumValue: asString(record.minimumValue),
     maximumValue: asString(record.maximumValue),
@@ -519,6 +523,7 @@ function stripProjectForExport(project: ProjectRecord): ProjectRecord {
         reactionValue: row.reactionValue,
         cleaningValue: row.cleaningValue,
         totalValue: row.totalValue,
+        ...(row.amountUnknown ? { amountUnknown: true } : {}),
         uncertaintyEnabled: row.uncertaintyEnabled,
         minimumValue: row.minimumValue,
         maximumValue: row.maximumValue,
@@ -661,6 +666,18 @@ export function parseProjectDocumentWithRepairs(rawText: string): { state: Workb
   const rawProject = parsedRecord && "project" in parsedRecord ? parsedRecord.project : parsed;
 
   const migratedProject = migrateProjectRecord(rawProject, schemaVersion);
+  for (const activity of migratedProject.molecules) {
+    for (const row of activity.rows ?? []) {
+      if (!row.amountUnknown) continue;
+      const label = `${activity.name} / ${row.name || row.id}`;
+      if (row.outputRole === "main" || row.id === activity.mainOutputRowId) {
+        throw new Error(`${label}: the main output cannot be marked unknown.`);
+      }
+      if (row.linkedMoleculeId || migratedProject.links.some((link) => link.parentMoleculeId === activity.id && link.sourceRowId === row.id)) {
+        throw new Error(`${label}: remove the activity link before marking the amount unknown.`);
+      }
+    }
+  }
   const skippedLinks = describeDanglingLinks(migratedProject);
   const normalizedProject = normalizeProjectRecord(migratedProject);
   validateNormalizedProject(normalizedProject);

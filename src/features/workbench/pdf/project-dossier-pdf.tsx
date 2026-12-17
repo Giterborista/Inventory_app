@@ -351,6 +351,7 @@ function notesForRow(row: ReconstructionRow) {
 }
 
 function quantityForRow(row: ReconstructionRow) {
+  if (row.amountUnknown) return "Unknown";
   return row.totalValue || row.reactionValue || row.cleaningValue || "Not recorded";
 }
 

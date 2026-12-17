@@ -41,6 +41,31 @@ def three_activity_project():
 
 
 class ElementaryFlowTests(unittest.TestCase):
+    def test_unknown_placeholders_do_not_change_exchanges(self):
+        document = three_activity_project()
+        baseline, _ = generator.build_package(document, {}, generator.empty_provider_index())
+        activity = document["project"]["molecules"][0]
+        activity["rows"].extend([
+            {"id": "unknown-in", "section": "INPUT", "name": "Pending", "amountUnknown": True},
+            {"id": "unknown-out", "section": "OUTPUT", "name": "Pending", "amountUnknown": True,
+             "totalValue": "400", "totalScaledValue": "200", "unit": "kg",
+             "openLcaFlowType": "ELEMENTARY_FLOW", "openLcaElementaryFlowUuid": "stale"},
+        ])
+        prepared, _ = generator.prepare_project_document(document)
+        package, diagnostics = generator.build_package(prepared, {}, generator.empty_provider_index())
+        self.assertEqual(generator.conversion_errors(diagnostics, package), [])
+        self.assertEqual(diagnostics["counts"]["skippedRows"], 0)
+        for key, process in baseline["processes"].items():
+            self.assertEqual(package["processes"][key]["exchanges"], process["exchanges"])
+
+    def test_unknown_cannot_replace_reference_or_use_string_flag(self):
+        document = three_activity_project()
+        row = document["project"]["molecules"][0]["rows"][0]
+        for flag, message in [(True, "main output"), ("false", "boolean")]:
+            row["amountUnknown"] = flag
+            with self.assertRaisesRegex(ValueError, message):
+                generator.prepare_project_document(document)
+
     def test_package_preserves_elementary_ids_and_scales_with_main_outputs(self):
         document, _ = generator.prepare_project_document(three_activity_project())
         package, diagnostics = generator.build_package(document, {}, generator.empty_provider_index())

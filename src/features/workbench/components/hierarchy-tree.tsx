@@ -53,7 +53,7 @@ function IngredientNode({
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium text-ink">{row.name || "Unnamed input"}</div>
         <div className="truncate text-xs text-slate">
-          {[row.totalValue && `${row.totalValue} ${row.unit}`, row.cas, row.ecoinventName].filter(Boolean).join(" · ") || "Input flow"}
+          {[row.amountUnknown ? "Unknown" : row.totalValue && `${row.totalValue} ${row.unit}`, row.cas, row.ecoinventName].filter(Boolean).join(" · ") || "Input flow"}
         </div>
       </div>
       {reviewItems.length > 0 ? (

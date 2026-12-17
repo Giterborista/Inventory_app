@@ -30,7 +30,7 @@ export type InventoryReviewIssue = {
   linkedMoleculeId?: string;
 };
 
-export type ProjectIssueSeverity = "error" | "warning";
+export type ProjectIssueSeverity = "error" | "warning" | "unknown";
 export type ProjectIssueTab = "inputs" | "outputs" | "scope";
 
 export type ProjectValidationIssue = {
@@ -129,7 +129,7 @@ export function getLinkedMolecule(project: ProjectRecord, row: ReconstructionRow
 
 export function getReferenceProductRow(molecule: MoleculeRecord) {
   const referenceProductName = molecule.referenceProductName || molecule.name;
-  const outputs = molecule.rows.filter((row) => row.section === "OUTPUT" && row.openLcaFlowType !== "ELEMENTARY_FLOW");
+  const outputs = molecule.rows.filter((row) => row.section === "OUTPUT" && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
   return (
     outputs.find(
       (row) => row.section === "OUTPUT" && row.id === molecule.mainOutputRowId,
@@ -190,6 +190,7 @@ export function getRowInventoryReviewIssues(
   molecule: MoleculeRecord,
   row: ReconstructionRow,
 ): InventoryReviewIssue[] {
+  if (row.amountUnknown) return [];
   const linkedMolecule = getLinkedMolecule(project, row);
   const referenceOutput = isReferenceProductRow(molecule, row);
   const hasDatasetConnection = hasEcoinventDatasetConnection(row);
@@ -708,7 +709,7 @@ export function getProjectSearchResults(project: ProjectRecord, query: string): 
           section: row.section,
           title: row.name || `Unnamed ${row.section.toLowerCase()}`,
           context: activityTitle,
-          amount: row.totalValue || row.totalScaledValue,
+          amount: row.amountUnknown ? "Unknown" : row.totalValue || row.totalScaledValue,
           unit: row.unit || row.scaledUnit,
           score: rowScore,
         });

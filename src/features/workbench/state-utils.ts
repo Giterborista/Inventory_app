@@ -86,6 +86,18 @@ function parseNumericValue(value: unknown) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+// Keep identity and documentation, never a cached calculation or provider.
+export const unknownAmountFields = {
+  amountUnknown: true,
+  totalValue: "", reactionValue: "", cleaningValue: "", totalScaledValue: "", scaledUnit: "",
+  amountSource: "", uncertaintyEnabled: false, minimumValue: "", maximumValue: "",
+  linkedMoleculeId: null, linkConfidence: null, needsReview: false,
+  ecoinventStatus: "unchecked", rawEcoinventStatus: "",
+  ecoinventDatasetId: "", ecoinventDatasetUuid: "", ecoinventName: "",
+  ecoinventReferenceProduct: "", ecoinventGeography: "", ecoinventUnit: "",
+  openLcaFlowType: "", openLcaElementaryFlowUuid: "", openLcaCompartment: "",
+} as const;
+
 export function scaleInventoryRows(
   rows: ReconstructionRow[],
   mainOutput: ReconstructionRow | null,
@@ -94,6 +106,7 @@ export function scaleInventoryRows(
   const recorded = parseNumericValue(mainOutput?.totalValue);
   const factor = recorded !== null && recorded > 0 && target !== null && target > 0 ? target / recorded : null;
   return rows.map((row) => {
+    if (row.amountUnknown) return { ...row, ...unknownAmountFields };
     const amount = parseNumericValue(row.totalValue);
     const scaled = row.id === mainOutput?.id ? target : factor === null || amount === null ? null : amount * factor;
     const valid = scaled !== null && Number.isFinite(scaled) && row.unit.trim();
@@ -291,6 +304,7 @@ export function createBlankRow(
     sourceRowNumber: typeof row.sourceRowNumber === "number" ? row.sourceRowNumber : null,
     linkConfidence: row.linkConfidence ?? null,
     needsReview: row.needsReview ?? false,
+    ...(row.amountUnknown === true ? unknownAmountFields : {}),
     createdAt: row.createdAt ?? timestamp,
     updatedAt: row.updatedAt ?? timestamp,
   };
@@ -499,7 +513,7 @@ function normalizeMoleculeRecord(molecule: PartialMoleculeRecord): MoleculeRecor
   const targetAmount = parseNumericValue(storedScaleTargetAmount);
   const rows = (molecule.rows ?? []).map((row) => createBlankRow(row.section ?? "INPUT", row.order ?? 1, row));
 
-  const outputRows = rows.filter((row) => row.section === "OUTPUT" && row.openLcaFlowType !== "ELEMENTARY_FLOW");
+  const outputRows = rows.filter((row) => row.section === "OUTPUT" && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
   const storedMainOutputRowId = safeText(
     (molecule as PartialMoleculeRecord & { mainOutputRowId?: string }).mainOutputRowId,
   );

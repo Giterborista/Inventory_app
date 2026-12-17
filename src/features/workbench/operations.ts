@@ -12,6 +12,7 @@ import {
   sanitizeStringList,
   scaleInventoryRows,
   touchProject,
+  unknownAmountFields,
 } from "@/features/workbench/state-utils";
 import {
   PAS_DEFAULT_ECOINVENT_DATASETS,
@@ -199,8 +200,8 @@ function upsertPasRows(
     const candidateNames = [rowDefinition.name, ...legacyNames].map(normalizeText);
     const index = nextSectionRows.findIndex(
       (row) =>
-        candidateNames.includes(normalizeText(row.name)) ||
-        Boolean(rowDefinition.ecoinventDatasetUuid && row.ecoinventDatasetUuid === rowDefinition.ecoinventDatasetUuid),
+        !row.amountUnknown && (candidateNames.includes(normalizeText(row.name)) ||
+          Boolean(rowDefinition.ecoinventDatasetUuid && row.ecoinventDatasetUuid === rowDefinition.ecoinventDatasetUuid)),
     );
 
     if (index === -1) {
@@ -257,7 +258,7 @@ function buildPasWasteRows(
   mainOutputRow: ReconstructionRow,
   scaled: boolean,
 ): PasRowDefinition[] {
-  const inputRows = molecule.rows.filter((row) => row.section === "INPUT").sort((a, b) => a.order - b.order);
+  const inputRows = molecule.rows.filter((row) => row.section === "INPUT" && !row.amountUnknown).sort((a, b) => a.order - b.order);
   const waterRows = inputRows.filter((row) => isPasWaterRow(row) && getRowWaterM3(row) !== null);
   const massRows = inputRows.filter((row) => !isPasWaterRow(row) && getRowMassKg(row) !== null);
   const countedRows = inputRows.filter((row) => waterRows.includes(row) || massRows.includes(row));
@@ -1585,6 +1586,11 @@ export function saveReconstructionRow(
   values: Partial<ReconstructionRow>,
   rowId?: string,
 ): WorkbenchState {
+  if (values.amountUnknown) {
+    const activity = state.project.molecules.find((item) => item.id === moleculeId);
+    if (rowId && rowId === activity?.mainOutputRowId) return state;
+    values = { ...values, ...unknownAmountFields };
+  }
   if (
     values.linkedMoleculeId &&
     wouldCreateDependencyCycle(state.project, moleculeId, values.linkedMoleculeId)
@@ -1621,7 +1627,7 @@ export function saveReconstructionRow(
       const normalizedSynonyms = sanitizeStringList(effectiveValues.synonyms ?? []);
       const shouldBecomeMain =
         section === "OUTPUT" &&
-        effectiveValues.openLcaFlowType !== "ELEMENTARY_FLOW" &&
+        !effectiveValues.amountUnknown && effectiveValues.openLcaFlowType !== "ELEMENTARY_FLOW" &&
         !molecule.rows.some((row) => row.section === "OUTPUT" && row.id === molecule.mainOutputRowId);
       const newRow = createBlankRow(section, nextOrder, {
         ...effectiveValues,
@@ -1911,7 +1917,7 @@ export function setMoleculeMainOutput(
   rowId: string,
 ): WorkbenchState {
   return updateOneMolecule(state, moleculeId, (molecule) => {
-    const selected = molecule.rows.find((row) => row.id === rowId && row.section === "OUTPUT" && row.openLcaFlowType !== "ELEMENTARY_FLOW");
+    const selected = molecule.rows.find((row) => row.id === rowId && row.section === "OUTPUT" && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
     if (!selected) {
       return molecule;
     }

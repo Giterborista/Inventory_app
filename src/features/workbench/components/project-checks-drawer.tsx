@@ -47,12 +47,22 @@ export function ProjectChecksDrawer({
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [connectionGuideIssue, setConnectionGuideIssue] = useState<ProjectValidationIssue | null>(null);
   const affectedActivityCount = new Set(issues.map((issue) => issue.activityId)).size;
+  // Unknown amounts are a separate review list, never validation issues.
+  const unknowns = useMemo(() => project.molecules.flatMap((activity) =>
+    activity.rows.filter((row) => row.amountUnknown).map((row): ProjectValidationIssue => ({
+      id: `${activity.id}:${row.id}:unknown`,
+      activityId: activity.id,
+      severity: "unknown",
+      message: `${row.section === "INPUT" ? "Input" : "Output"}: ${row.name}`,
+      target: { tab: row.section === "INPUT" ? "inputs" : "outputs", flowId: row.id, field: "details" },
+    })),
+  ), [project.molecules]);
   const filteredIssues = useMemo(
-    () => issues.filter((issue) =>
+    () => (filter === "unknown" ? unknowns : issues).filter((issue) =>
       (filter === "all" || issue.severity === filter) &&
       (!activityFilterId || issue.activityId === activityFilterId),
     ),
-    [activityFilterId, filter, issues],
+    [activityFilterId, filter, issues, unknowns],
   );
   const groupedIssues = useMemo(() => {
     const groups = new Map<string, ProjectValidationIssue[]>();
@@ -123,7 +133,7 @@ export function ProjectChecksDrawer({
               Open this activity&apos;s inputs
             </button>
           </div>
-        ) : issues.length === 0 ? (
+        ) : issues.length === 0 && unknowns.length === 0 ? (
           <div className="px-5 py-6">
             <p className="text-sm font-medium text-ink">All current activity checks have passed.</p>
             <p className="mt-2 text-sm text-slate">Checks update automatically as the project changes.</p>
@@ -132,7 +142,7 @@ export function ProjectChecksDrawer({
           <>
             <div className="border-b border-mist/60 px-5 py-3">
               <div aria-label="Filter project issues" className="flex flex-wrap items-center gap-1" role="group">
-                {(["all", "error", "warning"] as const).map((value) => (
+                {(["all", "error", "warning", "unknown"] as const).map((value) => (
                   <button
                     aria-pressed={filter === value}
                     className={`rounded-md px-3 py-1.5 text-xs font-semibold ${filter === value ? "bg-lab text-ink ring-1 ring-mist" : "text-slate hover:bg-lab hover:text-ink"}`}
@@ -140,7 +150,7 @@ export function ProjectChecksDrawer({
                     onClick={() => onFilterChange(value)}
                     type="button"
                   >
-                    {value === "all" ? "All" : value === "error" ? "Errors" : "Warnings"}
+                    {value === "unknown" ? `Unknowns (${unknowns.length})` : value === "all" ? "All issues" : value === "error" ? "Errors" : "Warnings"}
                   </button>
                 ))}
               </div>
@@ -157,13 +167,15 @@ export function ProjectChecksDrawer({
                 <details className="border-b border-mist/60" key={activityId} open>
                   <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-sm">
                     <span className="min-w-0 truncate font-semibold text-ink">{activityLabel(project, activityId)}</span>
-                    <span className="shrink-0 text-xs font-semibold text-alert">{activityIssues.length} issue{activityIssues.length === 1 ? "" : "s"}</span>
+                    <span className={`shrink-0 text-xs font-semibold ${filter === "unknown" ? "text-[var(--unknown-text)]" : "text-alert"}`}>
+                      {activityIssues.length} {filter === "unknown" ? "unknown" : "issue"}{activityIssues.length === 1 ? "" : "s"}
+                    </span>
                   </summary>
                   <div className="pb-3">
                     {activityIssues.map((issue) => (
                       <div className="border-t border-mist/50 py-3 pl-1" key={issue.id}>
                         <div className="flex items-start gap-3">
-                          <span aria-label={issue.severity} className={`mt-1 h-2 w-2 shrink-0 rounded-full ${issue.severity === "error" ? "bg-alert" : "bg-scale-2"}`} role="img" />
+                          <span aria-label={issue.severity} className={`mt-1 h-2 w-2 shrink-0 rounded-full ${issue.severity === "unknown" ? "bg-[#facc15]" : issue.severity === "error" ? "bg-alert" : "bg-scale-2"}`} role="img" />
                           <div className="min-w-0 flex-1">
                             <p className="text-sm leading-5 text-ink">{issue.message}</p>
                             <button className="mt-1.5 text-xs font-semibold text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" onClick={() => issue.target.field === "connection" ? setConnectionGuideIssue(issue) : onOpenIssue(issue)} type="button">
@@ -176,7 +188,7 @@ export function ProjectChecksDrawer({
                   </div>
                 </details>
               )) : (
-                <p className="py-5 text-sm text-slate">No issues match the selected filter.</p>
+                <p className="py-5 text-sm text-slate">{filter === "unknown" ? "No unknown amounts." : "No issues match the selected filter."}</p>
               )}
             </div>
           </>

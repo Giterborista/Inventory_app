@@ -29,6 +29,7 @@
   --alert-rgb: 194 76 76;
   --sea: #b2bac3;
   --warning: #c24c4c;
+  --unknown-text: #ffda6a;
   --focus: rgba(194, 76, 76, 0.38);
   /* Five-step visual scale: red action -> neutral charcoal context. */
   --scale-1: #c24c4c;
@@ -61,6 +62,7 @@
 }
 
 :root[data-theme="light"] {
+  --unknown-text: #895800;
   color-scheme: light;
   --bg: #f2f3f4;
   --bg-rgb: 242 243 244;

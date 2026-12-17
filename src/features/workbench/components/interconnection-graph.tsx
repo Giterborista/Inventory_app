@@ -110,6 +110,7 @@ function activityTitle(activity: MoleculeRecord) {
   return activity.name || "Untitled activity";
 }
 function flowAmount(row: ReconstructionRow) {
+  if (row.amountUnknown) return "Unknown";
   const amount = row.totalScaledValue.trim() || row.totalValue.trim() || "Amount missing";
   const unit = row.totalScaledValue.trim()
     ? row.scaledUnit.trim() || row.unit.trim()
