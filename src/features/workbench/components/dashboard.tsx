@@ -8,7 +8,7 @@ import { HierarchyTree } from "@/features/workbench/components/hierarchy-tree";
 import { InterconnectionGraph } from "@/features/workbench/components/interconnection-graph";
 import { ProjectChecksDrawer, type ProjectChecksFilter } from "@/features/workbench/components/project-checks-drawer";
 import { ThemeToggle } from "@/features/workbench/components/theme-toggle";
-import { getHierarchyVisibleIds } from "@/features/workbench/selectors";
+import { getHierarchyVisibleIds, getTopLevelMolecules } from "@/features/workbench/selectors";
 import type { ProjectSearchResult, ProjectValidationIssue } from "@/features/workbench/selectors";
 import type { MoleculeRecord, ProjectRecord, ReconstructionRow } from "@/features/workbench/types";
 
@@ -51,6 +51,7 @@ type IconName =
   | "folder"
   | "graph"
   | "layers"
+  | "more"
   | "plus"
   | "save"
   | "search"
@@ -108,6 +109,11 @@ function Icon({ name }: { name: IconName }) {
         <path d="m12 3.5 8.5 4.3L12 12.2 3.5 7.8 12 3.5Z" />
         <path d="m5 12 7 3.6 7-3.6" />
         <path d="m5 16 7 3.6 7-3.6" />
+      </>
+    ),
+    more: (
+      <>
+        {[4, 12, 20].map((y) => <circle key={y} cx="12" cy={y} r="2" fill="currentColor" stroke="none" />)}
       </>
     ),
     plus: (
@@ -184,6 +190,76 @@ function ViewTab({
   );
 }
 
+function StructureOptions({
+  showInputs,
+  onShowInputs,
+  onExpandAll,
+}: {
+  showInputs: boolean;
+  onShowInputs: (show: boolean) => void;
+  onExpandAll?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: Event) => {
+      if (!container.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [open]);
+  const close = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
+
+  return (
+    <div
+      className="relative"
+      ref={container}
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") close();
+      }}
+    >
+      <button
+        aria-expanded={open}
+        aria-label="Project structure options"
+        title="Project structure options"
+        className="grid h-10 w-10 place-items-center rounded-md border border-mist/60 text-ink transition hover:bg-lab aria-expanded:bg-lab"
+        onClick={() => setOpen(!open)}
+        ref={trigger}
+        type="button"
+      >
+        <Icon name="more" />
+      </button>
+      {open && (
+        <div className="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-mist bg-white p-1.5 text-xs font-semibold text-ink shadow-lg">
+          <label className="flex h-10 cursor-pointer items-center justify-between rounded-md px-3 hover:bg-lab">
+            Show all inputs
+            <input checked={showInputs} className="h-4 w-4 accent-accent" onChange={(event) => onShowInputs(event.target.checked)} type="checkbox" />
+          </label>
+          {onExpandAll && (
+            <button
+              className="flex h-10 w-full items-center justify-between rounded-md px-3 hover:bg-lab"
+              onClick={() => { onExpandAll(); close(); }}
+              type="button"
+            >
+              Expand all activities
+              <Icon name="tree" />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SidebarAction({
   disabled,
   icon,
@@ -252,6 +328,10 @@ export function Dashboard({
   const [activeView, setActiveView] = useState<"hierarchy" | "graph">("hierarchy");
   const [selectedStructureMoleculeId, setSelectedStructureMoleculeId] = useState("");
   const [showAllIngredients, setShowAllIngredients] = useState(false);
+  const [expandedIds, setExpandedIds] = useState(() => new Set(getTopLevelMolecules(project).map((item) => item.id)));
+  useEffect(() => {
+    setExpandedIds(new Set(getTopLevelMolecules(project).map((item) => item.id)));
+  }, [project.id]);
   const [valueChainHelpOpen, setValueChainHelpOpen] = useState(false);
   const visibleIds = getHierarchyVisibleIds(project, filteredMolecules);
   const hasActivities = project.molecules.length > 0;
@@ -395,14 +475,19 @@ export function Dashboard({
                   <ViewTab active={activeView === "hierarchy"} icon="tree" label="Tree" onClick={() => setActiveView("hierarchy")} />
                   <ViewTab active={activeView === "graph"} icon="graph" label="Graph" onClick={() => setActiveView("graph")} />
                 </div>
-                <label className="inline-flex h-10 items-center gap-2 rounded-md border border-mist/60 px-3 text-xs font-semibold text-slate transition hover:text-ink">
-                  <input checked={showAllIngredients} className="h-4 w-4 rounded border-mist text-accent focus:ring-accent" onChange={(event) => setShowAllIngredients(event.target.checked)} type="checkbox" />
-                  Show inputs
-                </label>
-                <button className="inline-flex h-10 items-center gap-2 rounded-md border border-mist/60 px-3 text-xs font-semibold text-ink transition hover:bg-lab" onClick={() => onCreateMolecule()} type="button">
-                  <Icon name="plus" />
-                  Add activity
-                </button>
+                <div className="flex items-center gap-2">
+                  <button className="inline-flex h-10 items-center gap-2 rounded-md border border-mist/60 px-3 text-xs font-semibold text-ink transition hover:bg-lab" onClick={() => onCreateMolecule()} type="button">
+                    <Icon name="plus" />
+                    Add activity
+                  </button>
+                  <StructureOptions
+                    showInputs={showAllIngredients}
+                    onShowInputs={setShowAllIngredients}
+                    onExpandAll={activeView === "hierarchy" && !searchQuery.trim()
+                      ? () => setExpandedIds(new Set(project.molecules.map((item) => item.id)))
+                      : undefined}
+                  />
+                </div>
                 {selectedStructureMoleculeId ? (
                   <button className="inline-flex h-10 items-center rounded-md bg-accent px-4 text-xs font-semibold text-white transition hover:bg-[#ad4141]" onClick={() => onCreateMolecule(selectedStructureMoleculeId)} type="button">
                     + Add child activity
@@ -490,6 +575,8 @@ export function Dashboard({
               </div>
             ) : activeView === "hierarchy" || !hasActivities ? (
               <HierarchyTree
+                expandedIds={expandedIds}
+                setExpandedIds={setExpandedIds}
                 onCreateParentMolecule={onCreateParentMolecule}
                 onCreateTopLevelMolecule={() => onCreateMolecule()}
                 onStartTutorial={onStartTutorial}

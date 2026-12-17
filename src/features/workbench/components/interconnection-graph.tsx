@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { pngExportScale, renderGraphPng } from "@/features/workbench/graph-png";
 import { getReferenceProductRow } from "@/features/workbench/selectors";
 import type {
   MoleculeRecord,
@@ -53,18 +54,6 @@ const LANE_PADDING = 16;
 const STAGE_STEP = ACTIVITY_WIDTH + FLOW_WIDTH * 2 + FLOW_GAP * 3;
 const PADDING = 48;
 const PREVIEW_HEIGHT = 800;
-const MAX_EXPORT_DIMENSION = 12_000;
-const MAX_EXPORT_PIXELS = 24_000_000;
-
-export function pngExportScale(width: number, height: number, activityCount: number) {
-  const preferredScale = activityCount <= 2 ? 1 : activityCount <= 8 ? 1.5 : 2;
-  const dimensionScale = Math.min(
-    MAX_EXPORT_DIMENSION / Math.max(width, 1),
-    MAX_EXPORT_DIMENSION / Math.max(height, 1),
-  );
-  const pixelScale = Math.sqrt(MAX_EXPORT_PIXELS / Math.max(width * height, 1));
-  return Math.max(0.1, Math.min(preferredScale, dimensionScale, pixelScale));
-}
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
@@ -126,6 +115,35 @@ function flowAmount(row: ReconstructionRow) {
     ? row.scaledUnit.trim() || row.unit.trim()
     : row.unit.trim();
   return `${amount}${unit ? ` ${unit}` : ""}`;
+}
+
+function DownloadButton({ download }: { download: (progress: (percent: number) => void) => Promise<void> }) {
+  const [progress, setProgress] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        disabled={progress !== null}
+        className="h-9 min-w-28 rounded-sm border border-mist px-3 text-xs font-semibold tabular-nums text-ink transition hover:bg-lab disabled:cursor-wait"
+        onClick={async () => {
+          setFailed(false);
+          setProgress(0);
+          try {
+            await download(setProgress);
+          } catch (error) {
+            console.error("Graph PNG export failed", error);
+            setFailed(true);
+          } finally {
+            setProgress(null);
+          }
+        }}
+      >
+        {progress === null ? "Download" : `PNG ${progress}%`}
+      </button>
+      {failed && <span role="alert" className="text-xs text-alert">PNG export failed. Please retry in a current desktop browser.</span>}
+    </>
+  );
 }
 
 function GraphButton({
@@ -423,56 +441,63 @@ export function InterconnectionGraph({
     fitView();
   }, [graph.height, graph.width]);
 
-  const downloadImage = async () => {
+  const downloadImage = async (progress: (percent: number) => void) => {
     const svg = svgRef.current;
     if (!svg) return;
     const bounds = graphContentBounds(svg);
-    const clone = svg.cloneNode(true) as SVGSVGElement;
-    clone.style.removeProperty("transform");
-    clone.setAttribute("width", String(bounds.width));
-    clone.setAttribute("height", String(bounds.height));
-    clone.setAttribute("viewBox", `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`);
-    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
     const theme = getComputedStyle(document.documentElement);
     const themeStyle = document.createElementNS("http://www.w3.org/2000/svg", "style");
     themeStyle.textContent = `:root{--graph-bg:${theme.getPropertyValue("--graph-bg")};--panel:${theme.getPropertyValue("--panel")};--ink:${theme.getPropertyValue("--ink")};--muted:${theme.getPropertyValue("--muted")};--line:${theme.getPropertyValue("--line")};--alert:${theme.getPropertyValue("--alert")};--graph-line:${theme.getPropertyValue("--graph-line")};--graph-input-fill:${theme.getPropertyValue("--graph-input-fill")};--graph-input-stroke:${theme.getPropertyValue("--graph-input-stroke")};--graph-input-text:${theme.getPropertyValue("--graph-input-text")};--graph-output-fill:${theme.getPropertyValue("--graph-output-fill")};--graph-output-stroke:${theme.getPropertyValue("--graph-output-stroke")};--graph-output-text:${theme.getPropertyValue("--graph-output-text")};--graph-input-line:${theme.getPropertyValue("--graph-input-line")};--graph-output-line:${theme.getPropertyValue("--graph-output-line")};--graph-activity-fill:${theme.getPropertyValue("--graph-activity-fill")}}`;
-    clone.prepend(themeStyle);
+    themeStyle.textContent += "text{font-family:Arial,sans-serif}text[font-size='10']{font-size:12px;opacity:1}";
 
     const scale = pngExportScale(bounds.width, bounds.height, graph.activityNodes.length);
     const exportWidth = Math.max(1, Math.round(bounds.width * scale));
     const exportHeight = Math.max(1, Math.round(bounds.height * scale));
-    const svgBlob = new Blob([new XMLSerializer().serializeToString(clone)], {
-      type: "image/svg+xml;charset=utf-8",
-    });
-    const svgUrl = URL.createObjectURL(svgBlob);
-
-    try {
-      const image = new Image();
-      image.src = svgUrl;
-      await image.decode();
-
-      const canvas = document.createElement("canvas");
-      canvas.width = exportWidth;
-      canvas.height = exportHeight;
-      const context = canvas.getContext("2d");
-      if (!context) return;
-      context.drawImage(image, 0, 0, exportWidth, exportHeight);
-
-      const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-      if (!pngBlob) return;
-      const pngUrl = URL.createObjectURL(pngBlob);
-      const link = document.createElement("a");
-      const fileName = `${project.name || "project"}-inventory-network`
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "");
-      link.href = pngUrl;
-      link.download = `${fileName}.png`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(pngUrl), 0);
-    } finally {
-      URL.revokeObjectURL(svgUrl);
-    }
+    // Snapshot before yielding so changing the view cannot alter a running export.
+    const serializer = new XMLSerializer();
+    const shared = serializer.serializeToString(themeStyle) + serializer.serializeToString(svg.querySelector("defs")!);
+    const elements = Array.from(svg.querySelectorAll<SVGGraphicsElement>(":scope > path, :scope > g"), (element) => ({
+      box: element.getBBox(),
+      xml: serializer.serializeToString(element),
+    }));
+    const png = await renderGraphPng(exportWidth, exportHeight, async (context, x, y) => {
+      const { width, height } = context.canvas;
+      const left = bounds.x + x / scale;
+      const top = bounds.y + y / scale;
+      const right = left + width / scale;
+      const bottom = top + height / scale;
+      // Include strokes and arrowheads even if the path itself is outside the tile.
+      const margin = 16;
+      const visible = elements.filter(({ box }) =>
+        box.x + box.width >= left - margin && box.x <= right + margin &&
+        box.y + box.height >= top - margin && box.y <= bottom + margin);
+      const tile = new Blob([
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${left} ${top} ${width / scale} ${height / scale}">`,
+        shared,
+        `<rect x="${left}" y="${top}" width="${width / scale}" height="${height / scale}" fill="var(--graph-bg)"/>`,
+        ...visible.map(({ xml }) => xml),
+        "</svg>",
+      ], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(tile);
+      try {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        context.drawImage(image, 0, 0);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }, progress);
+    const pngUrl = URL.createObjectURL(png);
+    const link = document.createElement("a");
+    const fileName = `${project.name || "project"}-inventory-network`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    link.href = pngUrl;
+    link.download = `${fileName}.png`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
   };
 
   return (
@@ -498,7 +523,7 @@ export function InterconnectionGraph({
             onClick={() => zoomBy(0.86)}
           />
           <GraphButton label="Fit network" onClick={fitView} />
-          <GraphButton label="Download" onClick={downloadImage} />
+          <DownloadButton download={downloadImage} />
         </div>
       </div>
       {graph.activityNodes.length ? (

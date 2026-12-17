@@ -16,6 +16,8 @@ import type { MoleculeRecord, ProjectRecord, ReconstructionRow } from "@/feature
 
 type HierarchyTreeProps = {
   project: ProjectRecord;
+  expandedIds: Set<string>;
+  setExpandedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   visibleIds: Set<string> | null;
   selectedMoleculeId: string;
   showAllIngredients: boolean;
@@ -125,7 +127,7 @@ function TreeNode({
     : childMolecules.map((child) => ({ kind: "molecule" as const, molecule: child, row: null }));
   const hasChildren = displayEntries.length > 0;
   const cycleDetected = path.has(molecule.id);
-  const expanded = hasChildren && (expandedIds.has(molecule.id) || depth === 0);
+  const expanded = hasChildren && !cycleDetected && expandedIds.has(molecule.id);
   const selected = selectedMoleculeId === molecule.id;
   const productSystemRoots = getProductSystemRoots(project);
   const mainActivityId = productSystemRoots[0]?.id;
@@ -146,7 +148,7 @@ function TreeNode({
           onOpenMolecule(molecule.id);
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
+          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
             event.preventDefault();
             onSelectMolecule(molecule.id);
             onOpenMolecule(molecule.id);
@@ -163,9 +165,10 @@ function TreeNode({
           </>
         ) : null}
         <button
-          aria-label={hasChildren ? `${expanded ? "Collapse" : "Expand"} ${activityLabel}` : undefined}
+          aria-expanded={hasChildren && !cycleDetected ? expanded : undefined}
+          aria-label={hasChildren && !cycleDetected ? `${expanded ? "Collapse" : "Expand"} ${activityLabel}` : undefined}
           className={`mr-2 grid h-9 w-9 shrink-0 place-items-center rounded-md border text-base transition ${hasChildren ? "border-mist/60 bg-white text-ink hover:border-accent hover:text-accent" : "border-transparent text-slate/35"}`}
-          disabled={!hasChildren}
+          disabled={!hasChildren || cycleDetected}
           onClick={(event) => {
             event.stopPropagation();
             if (!hasChildren) return;
@@ -219,7 +222,7 @@ function TreeNode({
         </div>
       </div>
 
-      {expanded && !cycleDetected ? (
+      {expanded ? (
         <div>
           {displayEntries.map((entry, index) =>
             entry.kind === "molecule" ? (
@@ -256,6 +259,8 @@ function TreeNode({
 
 export function HierarchyTree({
   project,
+  expandedIds,
+  setExpandedIds,
   visibleIds,
   selectedMoleculeId,
   showAllIngredients,
@@ -267,7 +272,6 @@ export function HierarchyTree({
   onOpenActivityIssues,
   onStartTutorial,
 }: HierarchyTreeProps) {
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [openMenuId, setOpenMenuId] = useState("");
   const rootMolecules = useMemo(
     () => getTopLevelMolecules(project).filter((molecule) => !visibleIds || visibleIds.has(molecule.id)),
