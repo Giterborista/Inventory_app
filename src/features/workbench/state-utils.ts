@@ -89,6 +89,7 @@ function parseNumericValue(value: unknown) {
 // Keep identity and documentation, never a cached calculation or provider.
 export const unknownAmountFields = {
   amountUnknown: true,
+  secondaryProductNoCredit: false,
   totalValue: "", reactionValue: "", cleaningValue: "", totalScaledValue: "", scaledUnit: "",
   amountSource: "", uncertaintyEnabled: false, minimumValue: "", maximumValue: "",
   linkedMoleculeId: null, linkConfidence: null, needsReview: false,
@@ -266,6 +267,7 @@ export function createBlankRow(
     reactionValue: safeText(row.reactionValue),
     cleaningValue: safeText(row.cleaningValue),
     totalValue: safeText(row.totalValue),
+    secondaryProductNoCredit: row.secondaryProductNoCredit === true,
     uncertaintyEnabled: row.uncertaintyEnabled ?? false,
     minimumValue: safeText(row.minimumValue),
     maximumValue: safeText(row.maximumValue),
@@ -513,7 +515,7 @@ function normalizeMoleculeRecord(molecule: PartialMoleculeRecord): MoleculeRecor
   const targetAmount = parseNumericValue(storedScaleTargetAmount);
   const rows = (molecule.rows ?? []).map((row) => createBlankRow(row.section ?? "INPUT", row.order ?? 1, row));
 
-  const outputRows = rows.filter((row) => row.section === "OUTPUT" && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
+  const outputRows = rows.filter((row) => row.section === "OUTPUT" && !row.secondaryProductNoCredit && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
   const storedMainOutputRowId = safeText(
     (molecule as PartialMoleculeRecord & { mainOutputRowId?: string }).mainOutputRowId,
   );

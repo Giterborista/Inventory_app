@@ -15,6 +15,7 @@ import { getCuratedPubChemSynonymText } from "@/features/workbench/pubchem";
 import { getAncestorIds, getReferenceProductRow } from "@/features/workbench/selectors";
 import {
   areUnitsEquivalent,
+  secondaryProductQuantityError,
   convergeToEcoinventUnit,
   unitMismatchMessage,
 } from "@/features/workbench/units";
@@ -62,6 +63,7 @@ type RowDraft = {
   cleaningValue: string;
   totalValue: string;
   amountUnknown: boolean;
+  secondaryProductNoCredit: boolean;
   uncertaintyEnabled: boolean;
   minimumValue: string;
   maximumValue: string;
@@ -119,6 +121,7 @@ function buildDraft(
     cleaningValue: row?.cleaningValue ?? "",
     totalValue: row?.totalValue || fallbackAmount,
     amountUnknown: row?.amountUnknown === true,
+    secondaryProductNoCredit: row?.secondaryProductNoCredit === true,
     uncertaintyEnabled: row?.uncertaintyEnabled ?? false,
     minimumValue: row?.minimumValue ?? "",
     maximumValue: row?.maximumValue ?? "",
@@ -332,7 +335,7 @@ export function RowEditorDialog({
     setActivityConnectionMode("existing");
     setEcoinventLookupOpen(false);
     setElementaryLookupOpen(false);
-    setActivePanel(initialRow?.amountUnknown && initialPanel === "dataset" ? "details" : initialPanel);
+    setActivePanel((initialRow?.amountUnknown || initialRow?.secondaryProductNoCredit) && initialPanel === "dataset" ? "details" : initialPanel);
     setLinkedActivityNotice(null);
     setCreatedRowId(null);
     setNameTipOpen(false);
@@ -506,7 +509,10 @@ export function RowEditorDialog({
       parsedMinimum > parsedAmount || parsedMaximum < parsedAmount);
   const referenceAmountInvalid = isReferenceOutputRow && (parsedAmount === null || parsedAmount <= 0);
   const unitComplete = draft.unit.trim().length > 0;
-  const requiredDetailsComplete = identityComplete && (draft.amountUnknown || (unitComplete && !amountInvalid && !referenceAmountInvalid && !uncertaintyInvalid));
+  const skipSource = draft.amountUnknown || draft.secondaryProductNoCredit;
+  const productError = draft.secondaryProductNoCredit ? secondaryProductQuantityError(draft.totalValue, draft.unit) : "";
+  const requiredDetailsComplete = identityComplete && !productError &&
+    (draft.amountUnknown || (unitComplete && !amountInvalid && !referenceAmountInvalid && !uncertaintyInvalid));
   const hasEcoinventMatch = Boolean(draft.ecoinventDatasetId || draft.ecoinventDatasetUuid);
   const userUnit = draft.unit.trim();
   const ecoinventUnit = draft.ecoinventUnit.trim();
@@ -522,10 +528,14 @@ export function RowEditorDialog({
       : draft.ecoinventStatus === "missing"
         ? "missing"
         : null;
-  const canMarkUnknown = !isReferenceOutputRow && (!selectedDataSource || selectedDataSource === "missing");
-  const canEditEcoinvent = identityComplete && !isReferenceOutputRow && !draft.amountUnknown;
+  const unconnected = !isReferenceOutputRow && (!selectedDataSource || selectedDataSource === "missing");
+  const canMarkUnknown = unconnected && !draft.secondaryProductNoCredit;
+  const canMarkProduct = draft.section === "OUTPUT" && unconnected && !draft.amountUnknown &&
+    !draft.ecoinventName && !draft.openLcaFlowType && !draft.openLcaElementaryFlowUuid &&
+    !(initialRow && "openLcaWasteFlowUuid" in initialRow && initialRow.openLcaWasteFlowUuid);
+  const canEditEcoinvent = identityComplete && !isReferenceOutputRow && !skipSource;
   const canEditDocumentation = identityComplete;
-  const canSave = requiredDetailsComplete && (draft.amountUnknown ? canMarkUnknown : !hasUnitMismatch);
+  const canSave = requiredDetailsComplete && (!draft.secondaryProductNoCredit || canMarkProduct) && (draft.amountUnknown ? canMarkUnknown : !hasUnitMismatch);
   const dataSourceComplete = isReferenceOutputRow || selectedDataSource !== null;
   useEffect(() => {
     if (!open || !selectedDataSource) return;
@@ -695,6 +705,7 @@ export function RowEditorDialog({
     rawEcoinventStatus: isReferenceOutputRow ? "OK" : resolutionLabels[isLinkedProjectItem ? "missing" : draft.ecoinventStatus],
     evidenceLedger: draft.evidenceLedger,
     amountUnknown: draft.amountUnknown,
+    secondaryProductNoCredit: draft.secondaryProductNoCredit,
   });
   const importActivityFile = async (file: File) => {
     if (selectedDataSource && selectedDataSource !== "activity") return;
@@ -795,7 +806,7 @@ export function RowEditorDialog({
         <div className="grid min-h-0 flex-1 overflow-hidden lg:grid-cols-[14rem_minmax(0,1fr)]">
           <aside className="min-w-0 max-w-full overflow-hidden border-b border-mist/60 bg-lab/80 p-3 lg:h-full lg:border-b-0 lg:border-r">
             <div className="flex max-w-full gap-2 overflow-x-auto pb-1 lg:block lg:space-y-2 lg:pb-0">
-              {rowEditorSteps.filter((step) => !draft.amountUnknown || step.id !== "dataset").map((step, index) => (
+              {rowEditorSteps.filter((step) => !skipSource || step.id !== "dataset").map((step, index) => (
                 <EditorSectionTab
                   active={activePanel === step.id}
                   completed={step.id === "details" ? requiredDetailsComplete : step.id === "dataset" ? dataSourceComplete : Boolean(draft.amountSource || draft.description || draft.reference || draft.notes)}
@@ -895,10 +906,28 @@ export function RowEditorDialog({
                     </button>
                   </>
                 )}
+                {draft.section === "OUTPUT" && !isReferenceOutputRow && (
+                  <label
+                    className={`inline-flex items-center gap-2 rounded-md border border-mist px-3 py-2 text-xs font-semibold ${canMarkProduct ? "cursor-pointer text-ink hover:bg-lab" : "cursor-not-allowed text-slate opacity-60"}`}
+                    title={draft.amountUnknown ? "Clear Mark as unknown first." : !canMarkProduct ? "Remove the connection in Data source first." : undefined}
+                  >
+                    <input
+                      className="h-4 w-4 accent-accent"
+                      type="checkbox"
+                      disabled={!canMarkProduct}
+                      checked={draft.secondaryProductNoCredit}
+                      onChange={(event) => {
+                        const secondaryProductNoCredit = event.target.checked;
+                        setDraft((current) => ({ ...current, secondaryProductNoCredit }));
+                      }}
+                    />
+                    Secondary product – no credit
+                  </label>
+                )}
                 {!isReferenceOutputRow && (
                   <label
                     className={`inline-flex items-center gap-2 rounded-md border border-mist px-3 py-2 text-xs font-semibold ${canMarkUnknown ? "cursor-pointer text-ink hover:bg-lab" : "cursor-not-allowed text-slate opacity-60"}`}
-                    title={canMarkUnknown ? undefined : "Remove the connection in Data source first."}
+                    title={draft.secondaryProductNoCredit ? "Clear the secondary product classification first." : canMarkUnknown ? undefined : "Remove the connection in Data source first."}
                   >
                     <input
                       className="h-4 w-4 accent-amber-500"
@@ -922,6 +951,11 @@ export function RowEditorDialog({
               ) : null}
             </div>
 
+            {draft.secondaryProductNoCredit && (
+              <p role="status" className="mt-4 rounded-md border border-mist bg-lab px-4 py-3 text-sm text-ink">
+                This output scales with the main product. No treatment, reuse, substitution credit or additional allocation is modelled.
+              </p>
+            )}
             {draft.amountUnknown ? (
               <p role="status" className="mt-4 rounded-md border border-amber-500/40 bg-amber-400/10 px-4 py-3 text-sm text-ink">
                 Saving keeps the name and documentation but clears the amount and uncertainty. This flow is excluded from calculations and openLCA.
@@ -929,7 +963,7 @@ export function RowEditorDialog({
             ) : <>
             <div className="mt-4 grid gap-4 md:grid-cols-2">
               <label className={`block rounded-md ${highlightedField === "totalValue" ? "ring-2 ring-accent/50 ring-offset-4 ring-offset-white" : ""}`} data-project-issue-field="totalValue">
-                <span className="text-sm font-medium text-ink">Amount</span>
+                <span className="text-sm font-medium text-ink">Amount{draft.secondaryProductNoCredit ? " *" : ""}</span>
                 <input
                   aria-invalid={amountInvalid || referenceAmountInvalid}
                   className={`mt-2 w-full rounded-md border bg-lab px-4 py-3 text-sm text-ink outline-none transition focus:border-slate ${
@@ -1270,7 +1304,7 @@ export function RowEditorDialog({
           </section>
           ) : null}
 
-          {activePanel === "dataset" && !draft.amountUnknown ? (
+          {activePanel === "dataset" && !skipSource ? (
           <section className={`rounded-md p-1 ${highlightedField === "ecoinventDatasetId" ? "ring-2 ring-accent/50 ring-offset-4 ring-offset-white" : ""}`} data-project-issue-field="ecoinventDatasetId" data-tutorial="row-editor-dataset">
 	            <div>
 	              <h3 className="text-lg font-semibold text-ink">How is this {draft.section === "INPUT" ? "input" : "output"} represented?</h3>
@@ -1576,7 +1610,7 @@ export function RowEditorDialog({
 
         <div className="flex flex-col items-stretch gap-3 border-t border-mist/80 bg-white/90 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
           <div className="text-sm text-alert">
-            {!draft.amountUnknown && hasUnitMismatch
+            {productError ? productError : !draft.amountUnknown && hasUnitMismatch
               ? `${unitMismatchMessage(userUnit, ecoinventUnit)}. Change the flow unit or remove the database connection.`
               : !canSave && uncertaintyInvalid
               ? "Check the uncertainty range."
@@ -1585,9 +1619,9 @@ export function RowEditorDialog({
                 : ""}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {activePanel === "details" ? <button className="rounded-sm px-3 py-2 text-sm font-medium text-slate transition hover:bg-white/5 hover:text-ink" onClick={onClose} type="button">Cancel</button> : <button className="rounded-sm px-3 py-2 text-sm font-medium text-slate transition hover:bg-white/5 hover:text-ink" onClick={() => setActivePanel(activePanel === "notes" && !draft.amountUnknown ? "dataset" : "details")} type="button">Back</button>}
+            {activePanel === "details" ? <button className="rounded-sm px-3 py-2 text-sm font-medium text-slate transition hover:bg-white/5 hover:text-ink" onClick={onClose} type="button">Cancel</button> : <button className="rounded-sm px-3 py-2 text-sm font-medium text-slate transition hover:bg-white/5 hover:text-ink" onClick={() => setActivePanel(activePanel === "notes" && !skipSource ? "dataset" : "details")} type="button">Back</button>}
             {activePanel !== "notes" ? (
-              <button className="rounded-sm bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#ad4141] disabled:cursor-not-allowed disabled:bg-mist" data-tutorial={activePanel === "dataset" ? "row-editor-next-documentation" : undefined} disabled={activePanel === "details" ? !requiredDetailsComplete : !dataSourceComplete} onClick={() => setActivePanel(activePanel === "details" && !draft.amountUnknown ? "dataset" : "notes")} type="button">Next: {activePanel === "details" && !draft.amountUnknown ? "Data source" : "Documentation"}</button>
+              <button className="rounded-sm bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#ad4141] disabled:cursor-not-allowed disabled:bg-mist" data-tutorial={activePanel === "dataset" ? "row-editor-next-documentation" : undefined} disabled={activePanel === "details" ? !requiredDetailsComplete : !dataSourceComplete} onClick={() => setActivePanel(activePanel === "details" && !skipSource ? "dataset" : "notes")} type="button">Next: {activePanel === "details" && !skipSource ? "Data source" : "Documentation"}</button>
             ) : (
               <button className="rounded-sm bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#ad4141] disabled:cursor-not-allowed disabled:bg-mist" disabled={!canSave} onClick={() => { if (!canSave) return; const targetRowId = initialRow?.id ?? createdRowId ?? makeClientId("row"); onSave(buildRowPayload(targetRowId), targetRowId); }} type="button">{initialRow ? `Save ${draft.section.toLowerCase()}` : `Add ${draft.section.toLowerCase()}`}</button>
             )}

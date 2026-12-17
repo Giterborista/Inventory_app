@@ -40,6 +40,78 @@ def three_activity_project():
     return {"schemaVersion": 4, "project": {"name": "Elementary flow scaling test", "molecules": molecules}}
 
 
+class SecondaryProductTests(unittest.TestCase):
+    def setUp(self):
+        self.document = three_activity_project()
+        self.stage = self.document["project"]["molecules"][-1]
+        self.row = {
+            "id": "secondary", "name": "Recovered material", "section": "OUTPUT",
+            "outputRole": "other", "secondaryProductNoCredit": True, "unit": "kg",
+            "totalValue": "0.8", "totalScaledValue": "999", "reference": "Weighing log",
+            "notes": "No subsequent use modelled", "evidenceLedger": {"code": "test-code"},
+        }
+
+    def package(self):
+        prepared, _ = generator.prepare_project_document(self.document)
+        package, diagnostics = generator.build_package(prepared, {}, generator.empty_provider_index())
+        self.assertEqual(generator.conversion_errors(diagnostics, package), [])
+        return package
+
+    def test_no_credit_is_a_scaled_output_only(self):
+        before = self.package()
+        self.stage["rows"].append(self.row)
+        after = self.package()
+        process_id = generator.stable_uuid("proxy-process", self.stage["id"])
+        process = after["processes"][process_id]
+        extra = process["exchanges"][-1]
+        expected = before["processes"][process_id]
+        self.assertEqual(extra["internalId"], expected["lastInternalId"] + 1)
+        expected["lastInternalId"] = extra["internalId"]
+        expected["exchanges"].append(extra)
+        self.assertEqual(before["processes"], after["processes"])
+        self.assertNotIn("allocationFactors", process)
+        self.assertNotIn("defaultProvider", extra)
+        for field in ("isAvoidedProduct", "isInput", "isQuantitativeReference"):
+            self.assertIs(extra[field], False)
+        self.assertEqual(extra["amount"], 0.2)
+        self.assertEqual(extra["unit"]["name"], "kg")
+        for text in ("Weighing log", "No subsequent use modelled", "test-code"):
+            self.assertIn(text, extra["description"])
+        flow_id = extra["flow"]["@id"]
+        self.assertEqual(after["flows"][flow_id]["flowType"], "PRODUCT_FLOW")
+        self.assertEqual(set(after["flows"]) - set(before["flows"]), {flow_id})
+        self.stage["rows"].append(dict(self.row, id="second", unit="g", totalValue="2"))
+        self.row["name"] = "Renamed material"
+        repeated = self.package()
+        self.assertEqual(repeated["flows"][flow_id]["name"], "Renamed material")
+        self.assertEqual(len(repeated["flows"]), len(before["flows"]) + 2)
+
+    def test_conflicts_do_not_silently_change_the_model(self):
+        for changes in (
+            {"section": "INPUT"}, {"outputRole": "main"}, {"isReferenceOutput": True},
+            {"amountUnknown": True}, {"secondaryProductNoCredit": "false"},
+            {"linkedMoleculeId": "foreign"}, {"ecoinventDatasetUuid": "foreign"},
+            {"openLcaFlowType": "ELEMENTARY_FLOW"}, {"openLcaWasteFlowUuid": "foreign"},
+            {"totalValue": "0"}, {"totalValue": "-1"}, {"totalValue": "nan"},
+            {"unit": ""}, {"unit": "invalid"}, {"id": ""}, {"id": "co2-C"},
+        ):
+            with self.subTest(changes=changes):
+                self.stage["rows"].append({**self.row, **changes})
+                with self.assertRaises(ValueError):
+                    self.package()
+                self.stage["rows"].pop()
+        self.stage["rows"].append(self.row)
+        self.stage["mainOutputRowId"] = self.row["id"]
+        with self.assertRaises(ValueError):
+            self.package()
+
+    def test_missing_reference_does_not_promote_secondary_product(self):
+        self.stage["rows"] = [self.row]
+        self.stage.pop("mainOutputRowId")
+        with self.assertRaisesRegex(ValueError, "no unambiguous main output"):
+            self.package()
+
+
 class ElementaryFlowTests(unittest.TestCase):
     def test_unknown_placeholders_do_not_change_exchanges(self):
         document = three_activity_project()

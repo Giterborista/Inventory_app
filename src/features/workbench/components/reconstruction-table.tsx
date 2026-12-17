@@ -403,6 +403,9 @@ function RowTable({
                 <td className="px-4 py-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="font-semibold text-ink">{row.name || "Untitled row"}</div>
+                    {row.secondaryProductNoCredit && (
+                      <span className="rounded-sm bg-helper-soft px-2 py-0.5 text-[11px] font-semibold text-ink">Secondary product – no credit</span>
+                    )}
                     {referenceProductOutput ? (
                       <span className="rounded-sm bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent">Main output</span>
                     ) : null}
@@ -457,7 +460,7 @@ function RowTable({
                 ) : null}
                 <td className="px-4 py-4">
                   <div className="grid grid-cols-[9.75rem_4rem_2rem] items-center justify-end gap-2 whitespace-nowrap">
-                    {section === "OUTPUT" && !referenceProductOutput && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW" ? (
+                    {section === "OUTPUT" && !referenceProductOutput && !row.amountUnknown && !row.secondaryProductNoCredit && row.openLcaFlowType !== "ELEMENTARY_FLOW" ? (
                       <button
                         className="rounded-md px-2 py-2 text-center text-xs font-semibold text-slate transition hover:bg-accent/10 hover:text-accent"
                         onClick={() => onSetMainOutput(row.id)}

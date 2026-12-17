@@ -359,7 +359,7 @@ function rowCells(row: ReconstructionRow) {
   return [
     quantityForRow(row),
     row.unit || row.scaledUnit,
-    row.ecoinventName,
+    row.secondaryProductNoCredit ? "Secondary product – no credit" : row.ecoinventName,
     sourceForRow(row),
     notesForRow(row),
   ];

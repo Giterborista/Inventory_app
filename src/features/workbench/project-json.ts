@@ -1,4 +1,5 @@
 import { normalizeProjectRecord } from "@/features/workbench/state-utils";
+import { secondaryProductQuantityError } from "@/features/workbench/units";
 import type {
   DocumentationRecord,
   EvidenceLedgerRecord,
@@ -155,6 +156,12 @@ function migrateRow(value: unknown): Partial<ReconstructionRow> {
   if (record.amountUnknown !== undefined && typeof record.amountUnknown !== "boolean") {
     throw new Error(`${record.name || record.id}: amountUnknown must be a boolean.`);
   }
+  if (record.secondaryProductNoCredit !== undefined && typeof record.secondaryProductNoCredit !== "boolean") {
+    throw new Error(`${record.name || record.id}: secondaryProductNoCredit must be a boolean.`);
+  }
+  if (record.secondaryProductNoCredit && (record.openLcaWasteFlowUuid || record.defaultProvider)) {
+    throw new Error(`${record.name || record.id}: remove the data source before marking a secondary product as no credit.`);
+  }
   const legacyStep = asString(record.stepLabel).trim();
 
   return {
@@ -175,6 +182,7 @@ function migrateRow(value: unknown): Partial<ReconstructionRow> {
     cleaningValue: asString(record.cleaningValue),
     totalValue: asString(record.totalValue),
     amountUnknown: record.amountUnknown === true,
+    secondaryProductNoCredit: record.secondaryProductNoCredit === true,
     uncertaintyEnabled: Boolean(record.uncertaintyEnabled),
     minimumValue: asString(record.minimumValue),
     maximumValue: asString(record.maximumValue),
@@ -524,6 +532,7 @@ function stripProjectForExport(project: ProjectRecord): ProjectRecord {
         cleaningValue: row.cleaningValue,
         totalValue: row.totalValue,
         ...(row.amountUnknown ? { amountUnknown: true } : {}),
+        ...(row.secondaryProductNoCredit ? { secondaryProductNoCredit: true } : {}),
         uncertaintyEnabled: row.uncertaintyEnabled,
         minimumValue: row.minimumValue,
         maximumValue: row.maximumValue,
@@ -668,6 +677,19 @@ export function parseProjectDocumentWithRepairs(rawText: string): { state: Workb
   const migratedProject = migrateProjectRecord(rawProject, schemaVersion);
   for (const activity of migratedProject.molecules) {
     for (const row of activity.rows ?? []) {
+      if (row.secondaryProductNoCredit) {
+        const label = `${activity.name} / ${row.name || row.id}`;
+        if (row.section !== "OUTPUT" || row.outputRole === "main" || row.id === activity.mainOutputRowId || row.amountUnknown) {
+          throw new Error(`${label}: no credit requires a quantified non-main output.`);
+        }
+        if (row.linkedMoleculeId || row.ecoinventDatasetId || row.ecoinventDatasetUuid || row.ecoinventName ||
+          row.ecoinventStatus === "present" || row.openLcaFlowType || row.openLcaElementaryFlowUuid ||
+          migratedProject.links.some((link) => link.parentMoleculeId === activity.id && link.sourceRowId === row.id)) {
+          throw new Error(`${label}: remove the data source before marking a secondary product as no credit.`);
+        }
+        const error = secondaryProductQuantityError(row.totalValue, row.unit);
+        if (error || !row.name.trim()) throw new Error(`${label}: ${error || "Enter a product name."}`);
+      }
       if (!row.amountUnknown) continue;
       const label = `${activity.name} / ${row.name || row.id}`;
       if (row.outputRole === "main" || row.id === activity.mainOutputRowId) {

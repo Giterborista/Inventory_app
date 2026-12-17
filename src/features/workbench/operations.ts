@@ -22,7 +22,7 @@ import {
   type PasProfile,
 } from "@/features/workbench/pas-defaults";
 import { getEffectiveMainOutputBasis, getReferenceProductRow, hasOneKilogramMainOutput } from "@/features/workbench/selectors";
-import { areUnitsEquivalent, convertMassToKg, convertVolumeToM3 } from "@/features/workbench/units";
+import { areUnitsEquivalent, convertMassToKg, convertVolumeToM3, secondaryProductQuantityError } from "@/features/workbench/units";
 import type {
   DocumentationRecord,
   EcoinventCheckRecord,
@@ -200,7 +200,7 @@ function upsertPasRows(
     const candidateNames = [rowDefinition.name, ...legacyNames].map(normalizeText);
     const index = nextSectionRows.findIndex(
       (row) =>
-        !row.amountUnknown && (candidateNames.includes(normalizeText(row.name)) ||
+        !row.amountUnknown && !row.secondaryProductNoCredit && (candidateNames.includes(normalizeText(row.name)) ||
           Boolean(rowDefinition.ecoinventDatasetUuid && row.ecoinventDatasetUuid === rowDefinition.ecoinventDatasetUuid)),
     );
 
@@ -265,13 +265,19 @@ function buildPasWasteRows(
   const skippedRows = inputRows.filter((row) => !countedRows.includes(row));
 
   const wastewaterM3 = waterRows.reduce((sum, row) => sum + (getRowWaterM3(row) ?? 0), 0);
+  const secondaryProducts = molecule.rows.filter((row) => row.section === "OUTPUT" && row.secondaryProductNoCredit);
+  const massProducts = secondaryProducts.filter((row) => getRowMassKg(row) !== null);
+  const otherProducts = secondaryProducts.filter((row) => getRowMassKg(row) === null);
   const massBalanceKg =
-    massRows.reduce((sum, row) => sum + (getRowMassKg(row) ?? 0), 0) - (getRowMassKg(mainOutputRow) ?? 0);
+    massRows.reduce((sum, row) => sum + (getRowMassKg(row) ?? 0), 0) - (getRowMassKg(mainOutputRow) ?? 0)
+    - massProducts.reduce((sum, row) => sum + (getRowMassKg(row) ?? 0), 0);
   const spentSolventKg = Math.max(massBalanceKg, 0);
   const waterDatasetTerms = PAS_WATER_DATASET_TERMS.join("; ");
 
   const spentSolventNotes = [
     `PAS 2090 mass balance: all inputs (${formatRowNames(countedRows)}) - water (${formatRowNames(waterRows)}) - main output (${mainOutputRow.name || "Main output"}).`,
+    massProducts.length ? `Also subtracted secondary product mass: ${formatRowNames(massProducts)}.` : "",
+    otherProducts.length ? `Secondary products without mass units excluded: ${formatRowNames(otherProducts)}.` : "",
     massBalanceKg < 0 ? "The result was negative, so the amount is set to 0 kg." : "",
     skippedRows.length > 0 ? `Not included, no mass amount: ${formatRowNames(skippedRows)}.` : "",
   ]
@@ -1586,6 +1592,15 @@ export function saveReconstructionRow(
   values: Partial<ReconstructionRow>,
   rowId?: string,
 ): WorkbenchState {
+  if (values.secondaryProductNoCredit) {
+    const activity = state.project.molecules.find((item) => item.id === moleculeId);
+    if (section !== "OUTPUT" || (rowId && rowId === activity?.mainOutputRowId) ||
+      values.amountUnknown || values.linkedMoleculeId || values.ecoinventDatasetId ||
+      values.ecoinventDatasetUuid || values.ecoinventName || values.openLcaFlowType ||
+      values.openLcaElementaryFlowUuid || ("openLcaWasteFlowUuid" in values && values.openLcaWasteFlowUuid) ||
+      secondaryProductQuantityError(values.totalValue ?? "", values.unit ?? "")) return state;
+    values = { ...values, ecoinventStatus: "unchecked", rawEcoinventStatus: "", amountUnknown: false };
+  }
   if (values.amountUnknown) {
     const activity = state.project.molecules.find((item) => item.id === moleculeId);
     if (rowId && rowId === activity?.mainOutputRowId) return state;
@@ -1627,7 +1642,7 @@ export function saveReconstructionRow(
       const normalizedSynonyms = sanitizeStringList(effectiveValues.synonyms ?? []);
       const shouldBecomeMain =
         section === "OUTPUT" &&
-        !effectiveValues.amountUnknown && effectiveValues.openLcaFlowType !== "ELEMENTARY_FLOW" &&
+        !effectiveValues.secondaryProductNoCredit && !effectiveValues.amountUnknown && effectiveValues.openLcaFlowType !== "ELEMENTARY_FLOW" &&
         !molecule.rows.some((row) => row.section === "OUTPUT" && row.id === molecule.mainOutputRowId);
       const newRow = createBlankRow(section, nextOrder, {
         ...effectiveValues,
@@ -1917,7 +1932,7 @@ export function setMoleculeMainOutput(
   rowId: string,
 ): WorkbenchState {
   return updateOneMolecule(state, moleculeId, (molecule) => {
-    const selected = molecule.rows.find((row) => row.id === rowId && row.section === "OUTPUT" && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
+    const selected = molecule.rows.find((row) => row.id === rowId && row.section === "OUTPUT" && !row.secondaryProductNoCredit && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
     if (!selected) {
       return molecule;
     }

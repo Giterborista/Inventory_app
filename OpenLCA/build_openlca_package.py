@@ -279,6 +279,29 @@ def row_unit(row: dict[str, Any]) -> str:
     return str(row.get("unit") or "").strip()
 
 
+def validate_secondary_product(molecule: dict[str, Any], row: dict[str, Any]) -> None:
+    label = f"{molecule.get('name')} / {row.get('name') or row.get('id')}"
+    row_id = row.get("id")
+    if not isinstance(row_id, str) or not row_id.strip() or not str(row.get("name") or "").strip():
+        raise ValueError(f"{label}: secondary product needs a stable row ID and name.")
+    if (row.get("section") != "OUTPUT" or row.get("outputRole") == "main"
+            or row.get("isReferenceOutput") is True or row.get("amountUnknown")
+            or row_id in (molecule.get("mainOutputRowId"), molecule.get("referenceOutputRowId"))):
+        raise ValueError(f"{label}: no credit requires a quantified non-main output.")
+    connections = ("linkedMoleculeId", "ecoinventDatasetId", "ecoinventDatasetUuid", "ecoinventName",
+                   "openLcaFlowType", "openLcaElementaryFlowUuid", "openLcaWasteFlowUuid", "defaultProvider")
+    if row.get("ecoinventStatus") == "present" or any(row.get(key) for key in connections):
+        raise ValueError(f"{label}: a no-credit secondary product cannot have a data source.")
+    if sum(other.get("id") == row_id for other in molecule["rows"]) != 1:
+        raise ValueError(f"{label}: secondary product row ID is not unique.")
+    amount = parse_amount(row.get("totalValue"))
+    if amount is None or amount <= 0:
+        raise ValueError(f"{label}: secondary product amount must be positive.")
+    unit = row_unit(row)
+    if unit == "Mg" or norm_unit(unit) not in UNIT_TO_BASE.keys() | {"m", "m2", "m²", "mol", "tonne", "tonnes"}:
+        raise ValueError(f"{label}: invalid secondary product unit '{unit}'.")
+
+
 def inventory_rows(molecule: dict[str, Any]) -> list[dict[str, Any]]:
     """Exclude intentional placeholders before matching, scaling or checking exchanges."""
     rows = []
@@ -287,6 +310,10 @@ def inventory_rows(molecule: dict[str, Any]) -> list[dict[str, Any]]:
         unknown = row.get("amountUnknown", False)
         if not isinstance(unknown, bool):
             raise ValueError(f"{row.get('name')}: amountUnknown must be a boolean.")
+        if not isinstance(row.get("secondaryProductNoCredit", False), bool):
+            raise ValueError(f"{row.get('name')}: secondaryProductNoCredit must be a boolean.")
+        if row.get("secondaryProductNoCredit"):
+            validate_secondary_product(molecule, row)
         if not unknown:
             rows.append(row)
             continue
@@ -301,6 +328,7 @@ def output_rows(molecule: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         row for row in inventory_rows(molecule)
         if row.get("section") == "OUTPUT" and row.get("openLcaFlowType") != "ELEMENTARY_FLOW"
+        and not row.get("secondaryProductNoCredit")
     ]
 
 
@@ -1022,6 +1050,11 @@ def build_package(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     project = project_document["project"]
     molecules = project.get("molecules", [])
+    linked_rows = {(link.get("parentMoleculeId"), link.get("sourceRowId")) for link in project.get("links", [])}
+    for activity in molecules:
+        for row in activity.get("rows", []):
+            if row.get("secondaryProductNoCredit") and (activity["id"], row.get("id")) in linked_rows:
+                raise ValueError(f"{activity.get('name')} / {row.get('name')}: remove the activity link first.")
     elementary_flows = {}
     if any(row.get("openLcaFlowType") == "ELEMENTARY_FLOW" for molecule in molecules for row in inventory_rows(molecule)):
         catalog = json.loads(ELEMENTARY_FLOW_CATALOG.read_text(encoding="utf-8"))
@@ -1056,6 +1089,7 @@ def build_package(
             "providerRefsFromProviderIndex": 0,
             "providerRefsFromLciaFallback": 0,
             "secondaryOutputsPreserved": 0,
+            "secondaryProductsNoCredit": 0,
             "wasteTreatmentProviderRefs": 0,
             "unitConversions": 0,
             "unitConversionErrors": 0,
@@ -1129,7 +1163,10 @@ def build_package(
             for row in inventory_rows(molecule)
             if row.get("section") == "INPUT" or (row.get("section") == "OUTPUT" and row is not output)
         ]
-        for row in sorted(exchange_rows, key=lambda item: (item.get("section") != "INPUT", item.get("order") or 0)):
+        # Append new products last to keep existing exchange IDs stable.
+        for row in sorted(exchange_rows, key=lambda item: (
+            item.get("secondaryProductNoCredit", False), item.get("section") != "INPUT", item.get("order") or 0,
+        )):
             is_secondary_output = row.get("section") == "OUTPUT"
             label = f"{molecule.get('name')} / {row.get('name')}"
             amount = source_row_amount(row, factor)
@@ -1180,7 +1217,26 @@ def build_package(
                     diagnostics["counts"]["unitConversions"] += 1
                 amount = converted
 
-            if row.get("openLcaFlowType") == "ELEMENTARY_FLOW":
+            if row.get("secondaryProductNoCredit"):
+                flow_id = stable_uuid("proxy-secondary-product", molecule["id"], row["id"])
+                if flow_id in flows:
+                    raise ValueError(f"{label}: duplicate secondary product identifier.")
+                extra_description = "Secondary product - no credit. No treatment, reuse, substitution or additional allocation."
+                flows[flow_id] = {
+                    "@type": "Flow", "@id": flow_id, "name": row["name"],
+                    "flowType": "PRODUCT_FLOW",
+                    "description": exchange_description(row, extra_description),
+                    "flowProperties": [flow_property_factor(model)],
+                    "cas": row.get("cas", ""), "formula": row.get("formula", ""),
+                    "synonyms": "; ".join(row.get("synonyms") or []),
+                    "otherProperties": {
+                        "proxyAppMoleculeId": molecule["id"], "proxyAppOutputRowId": row["id"],
+                        "secondaryProductNoCredit": True,
+                    },
+                }
+                exchange_flow_ref = ref("Flow", flow_id, row["name"])
+                diagnostics["counts"]["secondaryProductsNoCredit"] += 1
+            elif row.get("openLcaFlowType") == "ELEMENTARY_FLOW":
                 flow_id = str(row.get("openLcaElementaryFlowUuid") or "").strip().lower()
                 selected = elementary_flows.get(flow_id)
                 if not selected:

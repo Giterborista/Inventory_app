@@ -1,5 +1,5 @@
 import { normalizeText } from "@/features/workbench/state-utils";
-import { areUnitsEquivalent, convertMassToKg, unitMismatchMessage } from "@/features/workbench/units";
+import { areUnitsEquivalent, convertMassToKg, secondaryProductQuantityError, unitMismatchMessage } from "@/features/workbench/units";
 import type {
   EvidenceRecord,
   ImportWarning,
@@ -129,7 +129,7 @@ export function getLinkedMolecule(project: ProjectRecord, row: ReconstructionRow
 
 export function getReferenceProductRow(molecule: MoleculeRecord) {
   const referenceProductName = molecule.referenceProductName || molecule.name;
-  const outputs = molecule.rows.filter((row) => row.section === "OUTPUT" && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
+  const outputs = molecule.rows.filter((row) => row.section === "OUTPUT" && !row.secondaryProductNoCredit && !row.amountUnknown && row.openLcaFlowType !== "ELEMENTARY_FLOW");
   return (
     outputs.find(
       (row) => row.section === "OUTPUT" && row.id === molecule.mainOutputRowId,
@@ -190,6 +190,10 @@ export function getRowInventoryReviewIssues(
   molecule: MoleculeRecord,
   row: ReconstructionRow,
 ): InventoryReviewIssue[] {
+  if (row.secondaryProductNoCredit) {
+    const label = secondaryProductQuantityError(row.totalValue, row.unit);
+    return label ? [{ label, state: "alert", target: "row-details", rowId: row.id, rowName: row.name, section: row.section }] : [];
+  }
   if (row.amountUnknown) return [];
   const linkedMolecule = getLinkedMolecule(project, row);
   const referenceOutput = isReferenceProductRow(molecule, row);

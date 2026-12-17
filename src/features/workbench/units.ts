@@ -65,6 +65,20 @@ export function normalizeUnitForComparison(unit: string) {
   return transportUnitAlias(normalized) ?? SIMPLE_UNIT_ALIASES[normalized] ?? normalized;
 }
 
+export function secondaryProductQuantityError(value: string, unit: string) {
+  const text = value.trim().replace(",", ".");
+  const amount = Number(text);
+  if (!/^\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text) || !Number.isFinite(amount) || amount <= 0) {
+    return "Enter a positive amount for the secondary product.";
+  }
+  const normalized = normalizeUnitForComparison(unit);
+  if (unit.trim() === "Mg" || !(Object.hasOwn(MASS_UNIT_TO_KG, normalized) ||
+    Object.hasOwn(VOLUME_UNIT_TO_M3, normalized) || ["item", "mol", "m", "m2", "kj", "mj", "gj", "kwh"].includes(normalized))) {
+    return "Enter a physical unit such as kg, g, L, m3 or item.";
+  }
+  return "";
+}
+
 export function areUnitsEquivalent(left: string, right: string) {
   const normalizedLeft = normalizeUnitForComparison(left);
   const normalizedRight = normalizeUnitForComparison(right);

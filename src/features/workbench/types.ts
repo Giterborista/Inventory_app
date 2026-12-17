@@ -123,6 +123,7 @@ export type ReconstructionRow = {
   cleaningValue: string;
   totalValue: string;
   amountUnknown?: boolean;
+  secondaryProductNoCredit?: boolean;
   uncertaintyEnabled: boolean;
   minimumValue: string;
   maximumValue: string;
