@@ -966,20 +966,10 @@ def build_unit_group(model: UnitModel) -> dict[str, Any]:
 def build_proxy_flow(molecule: dict[str, Any], output: dict[str, Any]) -> dict[str, Any]:
     model = unit_model(row_unit(output) or molecule.get("scaleUnit") or "item")
     flow_id = stable_uuid("proxy-flow", molecule["id"])
-    description = "\n".join(
-        part
-        for part in [
-            f"Proxy app foreground reference flow for {molecule.get('name', '')}.",
-            molecule.get("notes", ""),
-            output.get("notes", ""),
-        ]
-        if str(part).strip()
-    )
     return {
         "@type": "Flow",
         "@id": flow_id,
         "name": output.get("name") or molecule.get("referenceProductName") or molecule.get("name"),
-        "description": description,
         "flowType": "PRODUCT_FLOW",
         "cas": molecule.get("cas", ""),
         "formula": output.get("formula") or "",
@@ -994,35 +984,86 @@ def build_proxy_flow(molecule: dict[str, Any], output: dict[str, Any]) -> dict[s
     }
 
 
+# Some older documents contain converter metadata embedded in the source text.
+# Match complete metadata lines only; a citation or URL can itself contain a UUID.
+METADATA_LINE = re.compile(
+    r"(?:Evidence (?:Ledger(?: code)?|code)|Proxy app (?:row|molecule) id|ecoinvent UUID pair):\s*\S+"
+    r"|\[\[(?:SOURCE SUMMARY .+ generated|END SOURCE SUMMARY)\]\]", re.IGNORECASE,
+)
+
+
+def documentation_text(value: str, heading: str, code: str) -> str:
+    lines = []
+    recorded_reference = None
+    for line in value.splitlines(keepends=True):
+        key = line.strip()
+        if not lines and key == heading:
+            continue
+        if METADATA_LINE.fullmatch(key) or (code and key == code):
+            continue
+        if key.startswith("Recorded reference: "):
+            recorded_reference = key.partition(": ")[2]
+        if recorded_reference and key == f"Source title/file: {recorded_reference}":
+            continue
+        lines.append(line)
+    # A removed trailing metadata line owns the separator before it.
+    if lines and not value.endswith(lines[-1]):
+        lines[-1] = lines[-1].rstrip("\r\n")
+    return "".join(lines)
+
+
+def description_sections(source: dict[str, Any], sections: list[tuple[str, list[Any]]]) -> str:
+    ledger = source.get("evidenceLedger") or {}
+    code = ledger.get("code", "") if isinstance(ledger, dict) else ledger
+    seen = set()
+    result = []
+    for heading, values in sections:
+        paragraphs = []
+        for value in values:
+            if not value:
+                continue
+            text = documentation_text(str(value), heading, code)
+            key = text.strip()
+            if not key or key in seen:
+                continue
+            paragraphs.append(text)
+            seen.add(key)
+            for line in text.splitlines():
+                seen.add(line.strip().removeprefix("Description: "))
+            for block in re.split(r"(?:\r?\n){2,}", text):
+                seen.add(block.strip().removeprefix("Description: "))
+        if paragraphs:
+            result.append(heading + "\n" + "\n\n".join(paragraphs))
+    return "\n\n".join(result)
+
+
 def build_description(molecule: dict[str, Any]) -> str:
-    documentation = molecule.get("documentation") or {}
-    ledger = documentation.get("evidenceLedger") or {}
-    ledger_code = ledger.get("code", "") if isinstance(ledger, dict) else str(ledger or "")
-    parts = [
-        molecule.get("notes", ""),
-        documentation.get("referenceAndScope", ""),
-        documentation.get("functionalUnit", ""),
-        documentation.get("pasAssumptions", ""),
-        documentation.get("balancedEquation", ""),
-        documentation.get("calculationNotes", ""),
-        f"Evidence Ledger: {ledger_code}" if str(ledger_code).strip() else "",
-    ]
-    lines = [str(part).strip() for part in parts if str(part or "").strip()]
-    return "\n\n".join(lines)
+    doc = molecule.get("documentation") or {}
+    details = [doc.get("calculationNotes"), molecule.get("notes"), doc.get("pasAssumptions"),
+               doc.get("balancedEquation")]
+    for line in doc.get("explanationLines") or []:
+        details.extend(line.get(field) for field in (
+            "step", "parameterDecision", "ruleCalculation", "result", "explanation",
+        ))
+    return description_sections(doc, [
+        ("ACTIVITY CONTEXT AND BOUNDARY", [doc.get("referenceAndScope"), doc.get("functionalUnit")]),
+        ("SOURCES, CALCULATIONS AND ASSUMPTIONS", details),
+    ])
 
 
 def exchange_description(row: dict[str, Any], extra: str = "") -> str:
-    ledger = row.get("evidenceLedger") or {}
-    ledger_code = ledger.get("code", "") if isinstance(ledger, dict) else str(ledger or "")
-    parts = [
-        row.get("description", ""),
-        row.get("notes", ""),
-        row.get("reference", ""),
-        f"Evidence Ledger: {ledger_code}" if str(ledger_code).strip() else "",
-        extra,
-        f"Proxy app row id: {row.get('id')}",
-    ]
-    return "\n\n".join(str(part).strip() for part in parts if str(part or "").strip())
+    return description_sections(row, [
+        ("REFERENCE", [row.get("reference")]),
+        ("ADDITIONAL NOTES", [row.get("notes"), row.get("description"), extra]),
+    ])
+
+
+def exchange_metadata(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: row[key] for key in (
+        "id", "evidenceLedger", "evidenceIds", "reference", "notes", "description",
+        "amountSource", "secondaryProductNoCredit", "ecoinventDatasetId", "ecoinventDatasetUuid",
+        "openLcaElementaryFlowUuid", "openLcaCompartment",
+    ) if row.get(key)}
 
 
 def documented_range(row: dict[str, Any], factor: float, label: str) -> str:
@@ -1157,6 +1198,9 @@ def build_package(
             "description": exchange_description(output, documented_range(output, factor, f"{molecule.get('name')} / {output.get('name')}")),
         }
         exchanges.append(output_exchange)
+        # openLCA exchanges are local to a process. Key provenance by internalId,
+        # not array position, so sorting or skipping rows cannot change the mapping.
+        exchange_sources = {str(internal_id): exchange_metadata(output)}
 
         exchange_rows = [
             row
@@ -1195,7 +1239,7 @@ def build_package(
             unit_ref = ref("Unit", model.unit_id, model.unit_name)
             flow_property_ref = ref("FlowProperty", model.flow_property_id, model.flow_property_name)
             register_generated_unit = True
-            extra_description = "Non-reference Proxy app output preserved as an openLCA output." if is_secondary_output else ""
+            source = exchange_metadata(row)
 
             def convert_exchange_amount(target_unit: str) -> None:
                 nonlocal amount
@@ -1221,11 +1265,10 @@ def build_package(
                 flow_id = stable_uuid("proxy-secondary-product", molecule["id"], row["id"])
                 if flow_id in flows:
                     raise ValueError(f"{label}: duplicate secondary product identifier.")
-                extra_description = "Secondary product - no credit. No treatment, reuse, substitution or additional allocation."
                 flows[flow_id] = {
                     "@type": "Flow", "@id": flow_id, "name": row["name"],
                     "flowType": "PRODUCT_FLOW",
-                    "description": exchange_description(row, extra_description),
+                    "description": "Secondary product - no credit. No treatment, reuse, substitution or additional allocation.",
                     "flowProperties": [flow_property_factor(model)],
                     "cas": row.get("cas", ""), "formula": row.get("formula", ""),
                     "synonyms": "; ".join(row.get("synonyms") or []),
@@ -1251,7 +1294,7 @@ def build_package(
                 # openLCA uses the existing flow's reference property and unit when omitted.
                 unit_ref = flow_property_ref = None
                 register_generated_unit = False
-                extra_description = f"Elementary flow: {selected['name']} ({selected['context']})."
+                source["openLcaCompartment"] = selected["context"]
                 counts = diagnostics["counts"]
                 counts["matchedElementaryFlows"] = counts.get("matchedElementaryFlows", 0) + 1
             elif linked_id:
@@ -1334,8 +1377,7 @@ def build_package(
                                 "providerReferenceIsInput": provider.quantitative_reference_is_input,
                             }
                         )
-                    uuid_description = f"ecoinvent UUID pair: {match.activity_uuid}_{match.product_uuid}"
-                    extra_description = "\n\n".join(part for part in [extra_description, uuid_description] if part)
+                    source.update(activityUuid=match.activity_uuid, productUuid=match.product_uuid)
                     diagnostics["counts"]["matchedEcoinventRows"] += 1
                     if provider_ref:
                         diagnostics["counts"]["backgroundProviderRefs"] += 1
@@ -1410,7 +1452,7 @@ def build_package(
                 "isInput": not is_secondary_output,
                 "isQuantitativeReference": False,
                 "flow": exchange_flow_ref,
-                "description": exchange_description(row, "\n\n".join(filter(None, [extra_description, uncertainty_note]))),
+                "description": exchange_description(row, uncertainty_note),
             }
             if unit_ref is not None:
                 exchange["unit"] = unit_ref
@@ -1418,6 +1460,7 @@ def build_package(
             if provider_ref:
                 exchange["defaultProvider"] = provider_ref
             exchanges.append(exchange)
+            exchange_sources[str(internal_id)] = source
             if is_secondary_output:
                 diagnostics["counts"]["secondaryOutputsPreserved"] += 1
 
@@ -1438,6 +1481,10 @@ def build_package(
             "otherProperties": {
                 "proxyAppMoleculeId": molecule.get("id"),
                 "proxyAppMainOutputRowId": molecule.get("mainOutputRowId"),
+                "proxyAppDocumentation": molecule.get("documentation") or {},
+                "proxyAppNotes": molecule.get("notes") or "",
+                "proxyAppEvidence": molecule.get("evidence") or [],
+                "proxyAppExchanges": exchange_sources,
                 "proxyAppObjectKind": molecule.get("objectKind"),
                 "proxyAppReviewStatus": molecule.get("reviewStatus"),
                 "proxyAppEcoinventStatus": molecule.get("ecoinventStatus"),

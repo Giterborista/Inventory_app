@@ -1,4 +1,8 @@
+import json
+import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 
 import build_openlca_package as generator
 
@@ -57,6 +61,40 @@ class SecondaryProductTests(unittest.TestCase):
         self.assertEqual(generator.conversion_errors(diagnostics, package), [])
         return package
 
+    def test_exported_descriptions_and_provenance_match_original_project(self):
+        self.stage["rows"].append(self.row)
+        self.stage["documentation"] = {
+            "referenceAndScope": "Pilot plant\nSwitzerland, 2025",
+            "calculationNotes": "Input: 4 kg\n\nSource: https://example.org/plant",
+            "evidenceLedger": {"code": "process-code", "year": "2025"},
+        }
+        rows = {row["id"]: row for row in self.stage["rows"]}
+        for row in rows.values():
+            row.update(reference=f"{row['name']}\nhttps://example.org/log?x=1&y=2",
+                       notes="  Balance:\r\n2 kg + 500 g", evidenceLedger={"code": "row-code"})
+        prepared, _ = generator.prepare_project_document(self.document)
+        package, diagnostics = generator.build_package(prepared, {}, generator.empty_provider_index())
+        pid = generator.stable_uuid("proxy-process", self.stage["id"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "export"
+            generator.write_package_files(root, package, diagnostics)
+            generator.zip_directory(root, root.with_suffix(".zip"))
+            with zipfile.ZipFile(root.with_suffix(".zip")) as archive:
+                process = json.loads(archive.read(f"processes/{pid}.json"))
+        doc = self.stage["documentation"]
+        self.assertEqual(process["description"],
+                         f"ACTIVITY CONTEXT AND BOUNDARY\n{doc['referenceAndScope']}\n\n"
+                         f"SOURCES, CALCULATIONS AND ASSUMPTIONS\n{doc['calculationNotes']}")
+        metadata = process["otherProperties"]
+        self.assertEqual(metadata["proxyAppDocumentation"], doc)
+        for exchange in process["exchanges"]:
+            source = metadata["proxyAppExchanges"][str(exchange["internalId"])]
+            row = rows.pop(source["id"])
+            self.assertEqual(source["evidenceLedger"], row["evidenceLedger"])
+            self.assertEqual(exchange["description"],
+                             f"REFERENCE\n{row['reference']}\n\nADDITIONAL NOTES\n{row['notes']}")
+        self.assertFalse(rows)
+
     def test_no_credit_is_a_scaled_output_only(self):
         before = self.package()
         self.stage["rows"].append(self.row)
@@ -68,6 +106,11 @@ class SecondaryProductTests(unittest.TestCase):
         self.assertEqual(extra["internalId"], expected["lastInternalId"] + 1)
         expected["lastInternalId"] = extra["internalId"]
         expected["exchanges"].append(extra)
+        key = str(extra["internalId"])
+        source = process["otherProperties"]["proxyAppExchanges"][key]
+        self.assertEqual(source["id"], self.row["id"])
+        self.assertEqual(source["evidenceLedger"], self.row["evidenceLedger"])
+        expected["otherProperties"]["proxyAppExchanges"][key] = source
         self.assertEqual(before["processes"], after["processes"])
         self.assertNotIn("allocationFactors", process)
         self.assertNotIn("defaultProvider", extra)
@@ -75,8 +118,7 @@ class SecondaryProductTests(unittest.TestCase):
             self.assertIs(extra[field], False)
         self.assertEqual(extra["amount"], 0.2)
         self.assertEqual(extra["unit"]["name"], "kg")
-        for text in ("Weighing log", "No subsequent use modelled", "test-code"):
-            self.assertIn(text, extra["description"])
+        self.assertEqual(extra["description"], "REFERENCE\nWeighing log\n\nADDITIONAL NOTES\nNo subsequent use modelled")
         flow_id = extra["flow"]["@id"]
         self.assertEqual(after["flows"][flow_id]["flowType"], "PRODUCT_FLOW")
         self.assertEqual(set(after["flows"]) - set(before["flows"]), {flow_id})

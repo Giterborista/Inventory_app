@@ -4,22 +4,51 @@ import build_openlca_package as generator
 
 
 class OpenLcaGeneratorTests(unittest.TestCase):
-    def test_evidence_ledger_codes_are_attached_to_openlca_descriptions(self):
+    def test_documentation_preserves_substantive_text_without_internal_metadata(self):
         molecule = {
             "notes": "Activity note",
             "documentation": {
                 "referenceAndScope": "Pilot activity in Switzerland.",
+                "calculationNotes": "Meter: 2.4 kWh\nEvidence code: D-PIL-V-PRIM@internal-run-42\nRun 2",
+                "pasAssumptions": "Activity note",
+                "balancedEquation": "A + B = C",
+                "explanationLines": [{"id": "line-id", "explanation": "Measured at 20 °C."}],
                 "evidenceLedger": {"code": "D-PIL-V-PRIM@internal-run-42"},
             },
         }
         row = {
             "id": "electricity-row",
+            "reference": "https://example.org/log?a=1&b=2\r\nSheet 2",
+            "notes": "Description: Measured electricity consumption.\n\n  200 W × 12 h",
             "description": "Measured electricity consumption.",
             "evidenceLedger": {"code": "D-PIL-0-PROXY@meter-log-7"},
         }
 
-        self.assertIn("Evidence Ledger: D-PIL-V-PRIM@internal-run-42", generator.build_description(molecule))
-        self.assertIn("Evidence Ledger: D-PIL-0-PROXY@meter-log-7", generator.exchange_description(row))
+        self.assertEqual(generator.build_description(molecule), (
+            "ACTIVITY CONTEXT AND BOUNDARY\nPilot activity in Switzerland.\n\n"
+            "SOURCES, CALCULATIONS AND ASSUMPTIONS\nMeter: 2.4 kWh\nRun 2\n\n"
+            "Activity note\n\nA + B = C\n\nMeasured at 20 °C."
+        ))
+        self.assertEqual(generator.exchange_description(row),
+                         f"REFERENCE\n{row['reference']}\n\nADDITIONAL NOTES\n{row['notes']}")
+        self.assertEqual(generator.exchange_description({"id": "empty"}), "")
+        self.assertEqual(generator.exchange_description({"description": "Legacy note"}),
+                         "ADDITIONAL NOTES\nLegacy note")
+
+    def test_legacy_source_summary_keeps_citations_and_removes_generated_metadata(self):
+        row = {
+            "reference": (
+                "[[SOURCE SUMMARY — generated]]\r\nRecorded reference: report.pdf\r\n"
+                "Source title/file: report.pdf\r\nLocator: https://example.org/aa?unit=kg\r\n"
+                "Evidence code: D-PIL-0-PROXY@meter-log-7\r\n[[END SOURCE SUMMARY]]"
+            ),
+            "notes": "ADDITIONAL NOTES\nMeasured\nat the meter\n\nUnrounded: 2.30 kg\nProxy app row id: r-1",
+            "description": "Measured\nat the meter",
+        }
+        self.assertEqual(generator.exchange_description(row), (
+            "REFERENCE\nRecorded reference: report.pdf\r\nLocator: https://example.org/aa?unit=kg\n\n"
+            "ADDITIONAL NOTES\nMeasured\nat the meter\n\nUnrounded: 2.30 kg"
+        ))
 
     def test_reference_output_is_inferred_and_stale_scaling_is_repaired(self):
         document = {
